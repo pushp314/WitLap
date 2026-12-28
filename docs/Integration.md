@@ -1,0 +1,45 @@
+# WitLap v3 configuration and test plan
+
+## Choose a deployment
+
+The distributed Hostinger archive and standalone file are built with **empty environment values**. They collect no accounts, email or payment. A user can play, practice, view history and move a JSON file manually. The Supabase code is in the source bundle. To use it, configure the source and create a new dist build. Moving .env files to a static server does nothing and risks disclosure.
+
+## Account configuration
+
+1. Start a dedicated Supabase staging project. In SQL Editor apply supabase/migrations/202612280001_beta.sql then 202612280002_progress.sql once, in order. Skip a migration if it was previously applied. The beta table remains locked if unused. If using CLI migrations, keep migration history consistent. Do not combine manual and CLI application of the same statements.
+2. Check Data API is enabled for the public schema. Verify RLS and role grants. The authenticated user must have SELECT and DELETE for their own rows and only the granted column rights for writes. Anon has no privileges. Never change to an unrestricted policy to fix an authentication error.
+3. Enable email sign-up under Authentication. Set Site URL to your exact HTTPS origin. Put the literal template value {{ .Token }} in both Magic Link and Confirm signup templates. For example, "Your WitLap sign-in code is {{ .Token }}. Enter it only in the window where you requested it." Do not ask users to send you codes. Verify sender, SMTP, Auth rate limits and both returning and first-time sign-in. Default email service may be restricted to team addresses. Use custom SMTP for public delivery. If you require a CAPTCHA at Auth level you must also integrate its token into the OTP call. The separate signup widget does not protect Auth.
+4. Copy .env.example to .env.local in the project root. Use the project origin with no path in VITE_SUPABASE_URL and the matching public sb_publishable_ key in VITE_SUPABASE_PUBLISHABLE_KEY. Use a working address for VITE_SUPPORT_EMAIL so people have a deletion channel. No secret keys, database passwords or private SMTP details in any VITE_ field. Leave the other two values empty unless testing the independent beta form.
+5. Restart dev or run npm run check and upload the new dist contents. In the app choose the menu at top right, then Save or restore. No sign-in option generally means a missing setting, bad key format, old bundle or stale service worker. The release expects a hosted HTTPS Supabase URL. Custom local Supabase HTTP requires an explicit development adapter.
+6. For a rollback, redeploy the last known good frontend folder or rebuild without public settings. This does not erase user data or turn off database endpoints. Review retention, account removal and incident response separately.
+
+## Data contracts
+
+| Component | Behaviour |
+| --- | --- |
+| src/api.ts | Supabase Auth POST /auth/v1/otp and /auth/v1/verify with type email. User JWT is held in RAM. No refresh token saved. Reload or expiry requires a new code. Explicit sign-out calls local-scope logout. |
+| src/account.ts | Supabase Data API, explicit backup / restore / deletion, price signal, local file import and export. A cloud read fetches the latest copy to display metadata. Sending local data always requires the save action. |
+| public.lap_backups | One snapshot per user ID. JSON payload, maximum 65,536 bytes, up to 30 history rows, server timestamp and generated revision. A trigger changes the revision on UPDATE. A stale revision produces zero changes. Reopen the panel to refresh. |
+| public.plus_interest | One account-level interest at INR 149/month. User can withdraw. This is neither a purchase nor permission for marketing. |
+| public.beta_signups | A separate permission for beta emails. The optional public Edge Function checks Turnstile and the allowed origin. No connection to the player's profile. |
+| src/progress.ts | Reads trusted fields only, verifies keys and lengths, recomputes scores where details exist, retains at most one practice status per exercise and up to 30 self-ratings. Carries old totals-only records. |
+| tools/worker.js | Same-origin static assets only. Does not cache account requests. The hosted video is requested only for playback. The local HTML embeds the video. |
+
+Backups belong to the currently selected device profile. Signing in never switches the browser's local profile. Sign out and clear local data separately on shared devices. Restore is replacement, with a confirmation and a chance to export. There is no merge. A sample week is memory-only. A PDF or JSON previously downloaded is independent of account deletion. For a verified removal request remove the backup and price signal or delete the Auth user via an authorized admin workflow after verifying ownership. Check beta opt-in separately. Document any retention in provider backups before a public launch.
+
+## Rehearse with two test accounts
+
+- Use two isolated browser profiles with staging accounts A and B. Create a new backup as A. B must see an empty list. Attempt restore and delete in B, confirm A is unchanged. Turn off the network and confirm the game still works after a successful cache installation.
+- Open two sessions as A. Both read revision R. Update one, then try updating from the other. A stale change must fail. Refresh and inspect before replacing. Verify the cloud deletion leaves local scores intact.
+- Save a JSON copy. Finish a puzzle. Import the copy but cancel, then repeat and confirm. A malformed file and an input with more than 30 history entries must fail without replacing data. Never pass user files to an AI tool for debugging.
+- Verify Plus opt-in, opt-out and no checkout. Test invalid OTP, expiry, rate limiting, SMTP failure, offline behaviour and sign-out. Check that no local text, service keys or OTP appears in logs. Test deletion with support.
+- Public readiness requires a tested privacy notice, retention policy, support inbox, product and claims review and a real-device test. The current build has no subscriptions, live model, R2, analytics beacon or background sync.
+
+## Trusted references
+
+- https://supabase.com/docs/guides/auth/auth-email-passwordless
+- https://supabase.com/docs/guides/auth/auth-smtp
+- https://supabase.com/docs/guides/auth/rate-limits
+- https://supabase.com/docs/guides/api/api-keys
+- https://supabase.com/docs/guides/database/postgres/row-level-security
+- https://antigravity.google/docs/rules/

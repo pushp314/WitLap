@@ -1,0 +1,177 @@
+<!doctype html>
+<html
+  lang="en-IN"
+  style="
+    color-scheme: only light;
+    background-color: #faf9f6 !important;
+    color: #20201e;
+  "
+>
+  <head>
+    <meta name="color-scheme" content="only light" />
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>WitLap — Think before you ask AI</title>
+    <meta
+      name="description"
+      content="Play five quick daily puzzles. Choose your answer, check a simulated AI’s advice and see when changing your mind pays off. Free, no account needed."
+    />
+    <meta name="theme-color" content="#faf9f6" />
+    <link rel="canonical" href="https://playwithlap.tech/" />
+    <meta property="og:title" content="WitLap — Think before you ask AI" />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:description"
+      content="Five puzzles. Two second opinions. Can Pip change your mind?"
+    />
+    <meta property="og:image" content="https://playwithlap.tech/social.jpg" />
+    <meta
+      property="og:image:alt"
+      content="Pip, WitLap’s orange mascot, with a daily puzzle"
+    />
+    <meta property="og:url" content="https://playwithlap.tech/" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+  </head>
+  <body
+    style="
+      color-scheme: only light;
+      background-color: #faf9f6 !important;
+      color: #20201e;
+    "
+  >
+    <div
+      id="witlap-shell"
+      style="
+        color-scheme: only light;
+        background-color: #faf9f6 !important;
+        color: #20201e;
+      "
+    >
+      <div id="sandbox" hidden>
+        Sample week · Changes stay here
+        <button data-act="real">Exit sample</button>
+      </div>
+      <div class="frame">
+        <header>
+          <a class="brand" href="#home" data-act="home" aria-label="WitLap home"
+            ><img src="/mark.svg" width="36" height="36" alt="" />WitLap</a
+          >
+          <nav aria-label="Main" id="tabs">
+            <button data-page="home" data-act="home" aria-current="page">
+              <i data-icon="sun"></i><span>Daily Lap</span>
+            </button>
+            <button data-page="library" data-act="library">
+              <i data-icon="layers"></i><span>Practice</span
+              ><i id="due" hidden aria-label="Memory check ready"></i>
+            </button>
+            <button data-page="stats" data-act="stats">
+              <i data-icon="stats"></i><span>Progress</span>
+            </button>
+          </nav>
+          <div class="controls">
+            <button data-act="install" class="pill">
+              <i data-icon="install"></i>Install app
+            </button>
+            <button
+              data-act="menu"
+              class="roundBtn"
+              aria-label="Settings and more"
+            >
+              <i data-icon="menu"></i>
+            </button>
+          </div>
+        </header>
+        <main id="home">
+          <section id="journey" hidden aria-label="Lap progress"></section>
+          <section id="intro" aria-label="About WitLap">
+            <div class="greeting">
+              <button
+                class="pip"
+                data-act="guide"
+                aria-label="Meet Pip and learn how to play"
+              >
+                <img
+                  src="/pip.webp"
+                  alt=""
+                  width="113"
+                  height="113"
+                  fetchpriority="high"
+                />
+              </button>
+              <svg
+                class="twinkle"
+                viewBox="0 0 54 46"
+                fill="none"
+                stroke="#ee631c"
+                stroke-linecap="round"
+                stroke-width="3"
+                aria-hidden="true"
+              >
+                <path d="M10 34l13 5M18 16l12 13M39 7l1 13" /></svg
+              ><span class="hello">I’m Pip. Can I fool you?</span>
+            </div>
+            <div class="headline">
+              <h1>
+                Think before<br />you ask
+                <em
+                  >AI.<svg viewBox="0 0 124 20" fill="none" aria-hidden="true">
+                    <path
+                      d="M3 14 Q53 -2 119 7 Q61 8 22 18"
+                      stroke="currentColor"
+                      stroke-width="4"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    /></svg
+                ></em>
+              </h1>
+            </div>
+            <p class="subtitle">
+              Five puzzles a day. Answer first, then decide whether to trust
+              Pip’s simulated AI advice.
+            </p>
+            <div class="guideRow">
+              <button data-act="movie" class="how">
+                <i data-icon="play"></i>Meet Pip · 21s</button
+              ><span class="estimate"><i data-icon="time"></i>5 min</span>
+            </div>
+          </section>
+          <div class="stage">
+            <section
+              class="card"
+              aria-label="Your daily lap"
+              id="board"
+              tabindex="-1"
+            >
+              <noscript>Turn on JavaScript to play the daily puzzles.</noscript>
+            </section>
+            <p class="under">
+              <i data-icon="shield"></i> Free to play <b>·</b> No sign-up
+              <b>·</b> No ads
+            </p>
+          </div>
+        </main>
+        <main id="page" tabindex="-1" hidden></main>
+        <footer>
+          <span>© 2026 WitLap</span>
+          <div>
+            <button data-act="research">Research</button
+            ><button data-act="plans">Plans</button
+            ><button data-act="privacy">Privacy</button
+            ><button data-act="feedback">Feedback</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+    <dialog id="dialog" aria-labelledby="dialogTitle">
+      <div id="sheet"></div>
+    </dialog>
+    <div id="notice" role="status"></div>
+    <script type="module" src="/src/app.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,5 @@
+project_id = "witlap"
+
+# The public endpoint requires a verified Turnstile token.
+[functions.beta-signup]
+verify_jwt = false
