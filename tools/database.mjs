@@ -12,9 +12,9 @@ try {
  grant usage on schema auth to authenticated;
  insert into auth.users values ('${user1}'),('${user2}');`);
   for (const n of [
-    "202612280001_beta",
-    "202612280002_progress",
-    "202612290001_reader",
+    "20261229170957_beta",
+    "20261229171008_progress",
+    "20261229171016_reader",
   ])
     await pg.exec(readFileSync("supabase/migrations/" + n + ".sql", "utf8"));
   const run = (q) => pg.query(q).then((r) => r.rows);
