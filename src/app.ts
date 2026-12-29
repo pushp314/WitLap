@@ -237,8 +237,8 @@ async function readBook(i: number, n: number) {
   if (!api.signedIn) {
     openPanel(
       "Your books",
-      "<p>Sign in with the email used for your purchase. Then reopen the book to verify your access.</p>" +
-        btn("signin", "Sign in"),
+      "<p>Sign in with Google using the account for your purchase. Then reopen the book to verify your access.</p>" +
+        btn("signinBooks", "Sign in with Google"),
     );
     return;
   }
@@ -568,6 +568,14 @@ const account = accounts(
     );
   },
   canJoin,
+  () => {
+    navigate("books");
+    openPanel(
+      "Signed in",
+      "<p>Select a book below to check your access.</p>" +
+        btn("close", "Done", "primary", ""),
+    );
+  },
 );
 // The home hint is inside a hidden main on other routes.
 function warnOnPage() {
@@ -1147,7 +1155,7 @@ function go(action: string, idx = 0) {
     case "privacy":
       openPanel(
         "Privacy",
-        `<p>Your answers, rereads, optional focus counts and up to 30 recent reports stay in this browser. Anyone using it can see them. Downloaded PDFs stay in your files even if you clear progress. Your practice choices and cue also stay here. Writing in the scratchpad and exercises is discarded on close. Exported files contain private results. There are no ad trackers. Your answers are checked here, on your device.</p><p>Clearing progress removes local results only. Offline assets are kept separately by the browser. Your hosting provider may keep ordinary access logs.</p>${api.enabled ? "<p>Optional email sign-in creates a Supabase account. A manual backup sends your progress to Supabase. Opening a book checks your account and requests one page at a time. The reading view closes when this tab is hidden. You can delete the backup and withdraw Plus interest separately under Save or restore. Contact support through Feedback for account removal. Sign out and clear local progress before leaving a shared device.</p>" : ""}${canJoin ? "<p>If you open beta signup, Cloudflare checks for bots. The email you submit goes to Supabase for beta news. You can request removal through Feedback.</p>" : ""}${demo ? "" : btn("reset", "Clear saved progress", "link danger", "reset")}`,
+        `<p>Your answers, rereads, optional focus counts and up to 30 recent reports stay in this browser. Anyone using it can see them. Downloaded PDFs stay in your files even if you clear progress. Your practice choices and cue also stay here. Writing in the scratchpad and exercises is discarded on close. Exported files contain private results. There are no ad trackers. Your answers are checked here, on your device.</p><p>Clearing progress removes local results only. Offline assets are kept separately by the browser. Your hosting provider may keep ordinary access logs.</p>${api.enabled ? "<p>Optional Google sign-in creates a Supabase account. A manual backup sends your progress to Supabase. Opening a book checks your account and requests one page at a time. The reading view closes when this tab is hidden. You can delete the backup and withdraw Plus interest separately under Save or restore. Contact support through Feedback for account removal. Sign out and clear local progress before leaving a shared device.</p>" : ""}${canJoin ? "<p>If you open beta signup, Cloudflare checks for bots. The email you submit goes to Supabase for beta news. You can request removal through Feedback.</p>" : ""}${demo ? "" : btn("reset", "Clear saved progress", "link danger", "reset")}`,
       );
       return;
     case "reset":
@@ -1261,6 +1269,7 @@ window.addEventListener("hashchange", () =>
   navigate(location.hash.slice(1), false),
 );
 navigate(location.hash.slice(1), false);
+void account.resumeOAuth();
 if (
   import.meta.env.PROD &&
   !document.querySelector('meta[name="portable"]') &&

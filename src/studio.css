@@ -651,6 +651,61 @@ dialog:has(.account) {
   height: 19px;
   flex-shrink: 0;
 }
+.authHero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--orange-bg);
+  border-radius: 16px;
+  padding: 13px 16px;
+  margin-bottom: 16px;
+}
+.authHero p {
+  margin: 0;
+  font-size: 15px;
+  color: #4f3a29;
+  line-height: 1.45;
+}
+.authPip {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+#googleAuth {
+  display: grid;
+  gap: 14px;
+  margin-top: 8px;
+}
+.googleBtn {
+  width: 100%;
+  min-height: 48px;
+  padding: 11px 18px;
+  border-radius: 14px;
+  border: 1px solid #d5d3cc;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 650;
+  gap: 11px;
+  box-shadow: 0 1px 2px #2219040d;
+  color-scheme: only light;
+}
+.googleBtn:hover {
+  background: #f7f6f2;
+  border-color: #c2bfb6;
+}
+.googleBtn:active {
+  transform: scale(0.985);
+}
+.googleBtn:focus-visible {
+  outline: 3px solid #4262c6;
+  outline-offset: 3px;
+}
+.account .link {
+  width: 100%;
+  margin-top: 6px;
+}
 @media (min-width: 821px) and (max-width: 1020px) {
   #tabs button {
     padding: 0 10px;

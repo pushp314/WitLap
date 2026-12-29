@@ -1,14 +1,19 @@
-import { backupApi, SyncError } from "./api.ts";
+import { backupApi, SyncError, type OAuthIntent } from "./api.ts";
 import { parsePlayer, type Player } from "./progress.ts";
 import { today } from "./game.ts";
 import { action } from "./views.ts";
 import { esc } from "./challenges.ts";
+
 export const api = backupApi(
   import.meta.env.VITE_SUPABASE_URL || "",
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || "",
 );
+
 type Panel = (title: string, html: string, cls?: string) => void;
 const submit = (a: string, t: string) => action(a, t, 0, "primary");
+
+const googleIcon = `<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.9c1.7-1.57 2.7-3.88 2.7-6.62z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.9-2.26c-.81.54-1.84.86-3.06.86-2.35 0-4.34-1.59-5.05-3.72H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.95 10.7a5.4 5.4 0 0 1 0-3.4V4.97H.96a9 9 0 0 0 0 8.06l2.99-2.33z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.97L3.95 7.3C4.66 5.17 6.65 3.58 9 3.58z"/></svg>`;
+
 function exportLocal(p: Player) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(
@@ -20,25 +25,40 @@ function exportLocal(p: Player) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
+
 export function accounts(
   sheet: HTMLElement,
   panel: Panel,
   player: () => Player,
   replace: (p: Player) => void,
   canJoin: boolean,
+  onSignedInBooks?: () => void,
 ) {
-  let pending = "",
-    cache: ReturnType<typeof parsePlayer> | undefined,
+  let cache: ReturnType<typeof parsePlayer> | undefined,
     rev: string | undefined,
     plus = false,
-    intent = false;
+    intent = false,
+    oauthIntent: OAuthIntent = "account";
+
   const local = `<div class="compact"><h3>On this device</h3><p>Keep a private copy of your answers and progress. Your writing is never included.</p><div class="fileline">${action("export", "Export file")}${action("import", "Import file")}<input id="pickFile" type="file" accept=".json,application/json" hidden></div></div>`;
   const show = (title: string, b: string) => panel(title, b, "account");
-  const emailForm = () =>
+
+  const signInForm = () => {
+    const purpose =
+      oauthIntent === "interest"
+        ? "Record interest in Plus at ₹149/month. No charge or marketing email."
+        : oauthIntent === "books"
+          ? "Check your book access. Your local lap stays on this device."
+          : "Save or restore a copy across devices. You choose when to upload.";
     show(
-      "Sign in by email",
-      `<p>${intent ? "Record interest in Plus at ₹149/month. No charge or marketing email." : "Save or restore a copy across devices. You choose when to upload."}</p><form id="sendOTP"><label>Email<input required type="email" maxlength="254" autocomplete="email" value="${esc(pending)}"></label><label class="agree"><input required type="checkbox">I’m 18 or older. Use my email for a WitLap account.</label><button class="primary">Email me a code</button></form><p class="fine">Supabase handles sign-in. The session ends here on refresh. Your local progress remains on this device.</p>`,
+      "Sign in to WitLap",
+      `<div class="authHero"><img src="/pip.webp" class="authPip" width="60" height="60" alt=""><p>${purpose}</p></div>
+<form id="googleAuth"><label class="agree"><input id="ageCheck" required type="checkbox">I’m 18 or older. Use my Google account for WitLap.</label><button type="submit" class="googleBtn">${googleIcon}<span>Continue with Google</span></button></form>
+${action("close", "Continue as guest", 0, "link")}
+<p class="fine">Google and Supabase handle sign-in. Your session stays in memory and ends on refresh. Your local progress stays on this device.</p>`,
     );
+  };
+
   async function busy(fn: (current: () => boolean) => Promise<void>) {
     show(
       "Working…",
@@ -56,6 +76,7 @@ export function accounts(
         );
     }
   }
+
   function preview(data: unknown, cloud = false) {
     try {
       cache = parsePlayer(data, today());
@@ -73,6 +94,7 @@ export function accounts(
       );
     }
   }
+
   function dashboard() {
     cache = undefined;
     rev = undefined;
@@ -81,7 +103,7 @@ export function accounts(
         "Save or restore",
         local +
           (api.enabled
-            ? submit("signin", "Sign in for cloud backup")
+            ? submit("signin", "Sign in with Google")
             : '<p class="fine">This edition stores progress locally. Use a file to move it to another device.</p>'),
       );
       return;
@@ -94,7 +116,7 @@ export function accounts(
       const when = row ? new Date(row.saved_at).toLocaleString("en-IN") : "";
       show(
         "Your account",
-        `<p>${esc(api.address)}</p>${intent ? "<p>Choose “Record Plus interest” below to confirm. No charge.</p>" : ""}<div class="compact"><h3>Manual cloud backup</h3><p>${rev ? "Last saved " + esc(when) : "No cloud copy yet."}</p>
+        `<p>${esc(api.address || "Signed in with Google")}</p>${intent ? "<p>Choose “Record Plus interest” below to confirm. No charge.</p>" : ""}<div class="compact"><h3>Manual cloud backup</h3><p>${rev ? "Last saved " + esc(when) : "No cloud copy yet."}</p>
  ${submit("savecloud", rev ? "Update backup" : "Create backup")}
  ${rev ? action("restorecloud", "Restore to this device") + action("deletecloud", "Delete backup", 0, "link danger") : ""}</div>
  <div class="compact"><h3>WitLap Plus · ₹149/month</h3><p>${plus ? "Your interest is recorded." : "Register interest in this price with your account."} No payment or subscription.</p>${action("signal", plus ? "Withdraw interest" : "Record Plus interest")}</div>
@@ -103,29 +125,26 @@ export function accounts(
       intent = false;
     });
   }
+
   sheet.addEventListener("submit", (e) => {
     const f = e.target as HTMLFormElement;
-    if (f.id !== "sendOTP" && f.id !== "verifyOTP") return;
+    if (f.id !== "googleAuth") return;
     e.preventDefault();
-    const value = f.querySelector("input")!.value.trim();
-    if (f.id === "sendOTP") {
-      pending = value;
-      void busy(async (current) => {
-        await api.request(value);
-        if (current())
-          show(
-            "Check your email",
-            `<p>Enter the code sent to ${esc(value)}.</p><form id="verifyOTP"><label>Email code<input inputmode="numeric" pattern="[0-9]{6,10}" autocomplete="one-time-code" required maxlength="10"></label><button class="primary">Verify code</button></form>${action("signin", "Change email or resend", 0, "link")}`,
-          );
-      });
-    } else
-      void busy(async (current) => {
-        await api.login(pending, value);
-        pending = "";
-        if (current()) dashboard();
-        else await api.logout();
-      });
+    const age = f.querySelector<HTMLInputElement>("#ageCheck");
+    if (!age?.checked) {
+      age?.reportValidity();
+      return;
+    }
+    void busy(async (current) => {
+      await api.signInWithGoogle(oauthIntent, true);
+      if (current())
+        show(
+          "Opening Google…",
+          '<p role="status">Redirecting to Google sign-in…</p>',
+        );
+    });
   });
+
   sheet.addEventListener("change", async (e) => {
     const f = e.target as HTMLInputElement;
     if (f.id !== "pickFile" || !f.files?.length) return;
@@ -137,16 +156,19 @@ export function accounts(
     }
     if (f.isConnected) preview(data);
   });
-  return (a: string) => {
+
+  const handle = (a: string) => {
     switch (a) {
       case "account":
         intent = false;
+        oauthIntent = "account";
         dashboard();
         break;
       case "interest":
         intent = true;
+        oauthIntent = "interest";
         if (api.signedIn) dashboard();
-        else if (api.enabled) emailForm();
+        else if (api.enabled) signInForm();
         else
           show(
             "Would Plus be useful?",
@@ -154,7 +176,11 @@ export function accounts(
           );
         break;
       case "signin":
-        emailForm();
+        signInForm();
+        break;
+      case "signinBooks":
+        oauthIntent = "books";
+        signInForm();
         break;
       case "logout":
         void busy(async (current) => {
@@ -219,4 +245,26 @@ export function accounts(
     }
     return true;
   };
+
+  async function resumeOAuth() {
+    if (!api.enabled) return;
+    const outcome = await api.handleOAuthCallback();
+    if (outcome.status === "none") return;
+    oauthIntent = outcome.intent;
+    if (outcome.status === "signed_in") {
+      intent = outcome.intent === "interest";
+      if (outcome.intent === "books" && onSignedInBooks) {
+        onSignedInBooks();
+        return;
+      }
+      dashboard();
+      return;
+    }
+    show(
+      outcome.status === "cancelled" ? "Sign-in cancelled" : "Couldn’t sign in",
+      `<p>${esc(outcome.message)}</p>${submit("signin", "Try again")}${action("close", "Continue as guest", 0, "link")}`,
+    );
+  }
+
+  return Object.assign(handle, { resumeOAuth });
 }

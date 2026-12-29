@@ -13,7 +13,10 @@ self.addEventListener('activate',event=>event.waitUntil((async()=>{
 })()))
 self.addEventListener('fetch',event=>{
  const r=event.request, url=new URL(r.url)
- if(r.method!=='GET'||url.origin!==location.origin)return
+ if(r.method!=='GET'||url.origin!==location.origin||r.cache==='no-store')return
+ if(url.pathname.startsWith('/auth/')||url.pathname.startsWith('/rest/'))return
+ const p=url.searchParams
+ if(p.has('code')||p.has('error')||p.has('error_code')||p.has('sb_flow_id')||p.has('access_token')||p.has('refresh_token'))return
  const path=url.pathname==='/'?'/index.html':url.pathname
  if(shell.includes(path)){
   event.respondWith(caches.open(cacheName).then(async c=>(await c.match(path))||fetch(r)))

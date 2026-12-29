@@ -78,28 +78,39 @@ def reader(p,url):
     requests=[]
     def mock(route):
         r=route.request
-        headers={'Access-Control-Allow-Origin':url[:-1],'Access-Control-Allow-Headers':'content-type, apikey, authorization, prefer','Access-Control-Allow-Methods':'POST, GET, OPTIONS'}
+        headers={'Access-Control-Allow-Origin':url[:-1],'Access-Control-Allow-Headers':'content-type, apikey, authorization, prefer, x-client-info, x-supabase-api-version','Access-Control-Allow-Methods':'POST, GET, OPTIONS'}
         body=[]
         if r.method!='OPTIONS':
-            if r.url.endswith('/verify'): body={'access_token':'synthetic'}
-            if r.url.endswith('/read_book_page'):
+            if '/auth/v1/token' in r.url:
+                body={'access_token':'synthetic','refresh_token':'synthetic-r','token_type':'bearer','expires_in':3600,'user':{'id':'u-1','email':'person@example.invalid','aud':'authenticated','role':'authenticated'}}
+            elif r.url.endswith('/read_book_page'):
                 assert r.method=='POST' and r.headers['authorization']=='Bearer synthetic'
                 data=r.post_data_json
                 requests.append(data)
                 body={'body':'Sample <img src=x> '+str(data['page_no']),'total':2} if len(requests)<=2 else None
         route.fulfill(status=200,headers=headers,content_type='application/json',body=json.dumps(body))
+    def oauth_bounce(route):
+        # Simulate Google returning back to our app with a PKCE code
+        route.fulfill(status=302,headers={'Location':url+'?code=mock-pkce-code'})
     p.route("https://stub.supabase.co/**",mock)
+    p.route("https://stub.supabase.co/auth/v1/authorize**",oauth_bounce)
     p.goto(url+'#books')
     p.set_default_timeout(6000)
     tap(p,'[data-act=book]')
     assert not requests
-    tap(p,'[data-act=signin]')
-    p.fill('#sendOTP input[type=email]','person@example.invalid')
-    p.check('#sendOTP input[type=checkbox]')
-    tap(p,'#sendOTP button')
-    p.fill('#verifyOTP input','123456')
-    tap(p,'#verifyOTP button')
-    p.wait_for_selector('#pending',state='hidden')
+    tap(p,'[data-act=signinBooks]')
+    # Launch UI uses Google OAuth only (no email OTP form)
+    expect(p.locator('#sendOTP')).to_have_count(0)
+    expect(p.locator('.googleBtn')).to_contain_text('Continue with Google')
+    expect(p.locator('.authPip')).to_be_visible()
+    p.check('#googleAuth #ageCheck')
+    tap(p,'#googleAuth .googleBtn')
+    expect(p.locator('#dialogTitle')).to_have_text('Signed in')
+    assert p.url==url+'#books', p.url
+    # Tokens must never persist in localStorage or sessionStorage; verifier cleared
+    assert not p.evaluate("JSON.stringify(localStorage).includes('synthetic')")
+    assert not p.evaluate("JSON.stringify(sessionStorage).includes('synthetic')")
+    assert not p.evaluate("Object.keys(sessionStorage).some(k => k.endsWith('-code-verifier'))")
     tap(p,'#sheet [data-act=close]')
     tap(p,'[data-act=book]')
     expect(p.locator('.prose')).to_have_text('Sample <img src=x> 1')
@@ -114,7 +125,7 @@ def reader(p,url):
     tap(p,'[data-act=book]')
     expect(p.locator('#sheet')).to_contain_text('No active purchase')
     assert [r['page_no'] for r in requests]==[1,2,1]
-    print('PASS mock session, single-page RPC, escaped text, controls, clearing and denied re-entry')
+    print('PASS Google OAuth PKCE callback, no OTP UI, memory-only session, single-page RPC, escaped text, clearing and denied re-entry')
 
 with sync_playwright() as pw,TemporaryDirectory() as tmp:
     b=pw.chromium.launch(executable_path=sys.argv[1],args=['--disable-gpu'])

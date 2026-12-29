@@ -11,7 +11,7 @@ import {
 } from "../src/progress.ts";
 import { tasks, check, esc } from "../src/challenges.ts";
 import { newPlayer, submit, advance, deck, today } from "../src/game.ts";
-import { backupApi } from "../src/api.ts";
+import { backupApi, createAuthStorage, AUTH_STORAGE_KEY } from "../src/api.ts";
 import { practice, progress } from "../src/views.ts";
 const reload = (p) => parsePlayer(JSON.parse(JSON.stringify(p)), p.lap.day);
 test("restore all 14 laps after every state transition", () => {
@@ -86,9 +86,84 @@ test("25 exercises, 15 numeric keys, five per track and safe self-review", () =>
   assert.equal(reload(p).sessions.length, 25);
   assert(!esc("</textarea><svg onload=x>").includes("<"));
 });
-test("auth and cloud use user session only, revisions are checked and signed out state is local", async () => {
+function memStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => void map.set(k, v),
+    removeItem: (k) => void map.delete(k),
+    get length() {
+      return map.size;
+    },
+    key: (i) => [...map.keys()][i] ?? null,
+    _dump: () => Object.fromEntries(map),
+  };
+}
+
+test("PKCE storage keeps verifiers in temporary storage and tokens in memory only", () => {
+  const temp = memStorage();
+  const s = createAuthStorage(temp);
+  s.setItem(`${AUTH_STORAGE_KEY}-code-verifier`, "pkce-temp");
+  s.setItem(`${AUTH_STORAGE_KEY}-flow-abc123-code-verifier`, "pkce-slot");
+  s.setItem(AUTH_STORAGE_KEY, JSON.stringify({ access_token: "secret-jwt" }));
+  assert.equal(temp.getItem(`${AUTH_STORAGE_KEY}-code-verifier`), "pkce-temp");
+  assert.equal(
+    temp.getItem(`${AUTH_STORAGE_KEY}-flow-abc123-code-verifier`),
+    "pkce-slot",
+  );
+  assert.equal(temp.getItem(AUTH_STORAGE_KEY), null);
+  assert.ok(s.hasVerifier(AUTH_STORAGE_KEY, "abc123"));
+  assert.ok(s.getItem(AUTH_STORAGE_KEY).includes("secret-jwt"));
+  s.clearVerifiers(AUTH_STORAGE_KEY);
+  assert.equal(Object.keys(temp._dump()).length, 0);
+  s.clearMemory();
+  assert.equal(s.getItem(AUTH_STORAGE_KEY), null);
+});
+
+test("Google OAuth PKCE flow, callbacks, cancellation, errors and cloud APIs", async () => {
   const calls = [];
+  const temp = memStorage();
+  const pending = memStorage();
+  const storage = createAuthStorage(temp);
+  let navigated = "";
+  let replaced = "";
   let result = {};
+  let exchangeResult = {
+    data: {
+      session: {
+        access_token: "session-oauth",
+        user: { id: "u-1", email: "player@example.invalid" },
+      },
+    },
+    error: null,
+  };
+  let exchangeCalls = 0;
+  let lastFlowId;
+  let signOutCalls = 0;
+  const authClient = {
+    async signInWithOAuth(params) {
+      assert.equal(params.provider, "google");
+      assert.equal(params.options.skipBrowserRedirect, true);
+      assert.equal(params.options.redirectTo, "https://playwithlap.tech/");
+      storage.setItem(`${AUTH_STORAGE_KEY}-code-verifier`, "verifier-1");
+      return {
+        data: {
+          url: "https://demo.supabase.co/auth/v1/authorize?provider=google",
+        },
+        error: null,
+      };
+    },
+    async exchangeCodeForSession(code, opts) {
+      exchangeCalls++;
+      lastFlowId = opts?.flowId;
+      assert.equal(code, "good-code");
+      return exchangeResult;
+    },
+    async signOut(opts) {
+      signOutCalls++;
+      assert.equal(opts?.scope, "local");
+    },
+  };
   const api = backupApi(
     "https://demo.supabase.co",
     "sb_publishable_example",
@@ -96,23 +171,123 @@ test("auth and cloud use user session only, revisions are checked and signed out
       calls.push([u, c]);
       return Response.json(result);
     },
+    {
+      storage,
+      pendingStorage: pending,
+      authClient,
+      navigate: (t) => (navigated = t),
+      replaceUrl: (c) => (replaced = c),
+      now: () => 1000,
+    },
   );
+
+  // Refuses unauthenticated cloud reads, missing 18+ confirmation and insecure origin
   await assert.rejects(api.get());
-  await api.request("test@example.com");
-  assert(!calls.at(-1)[1].headers.Authorization);
-  result = { access_token: "session" };
-  await api.login("test@example.com", "123456");
+  await assert.rejects(
+    api.signInWithGoogle("account", false, "https://playwithlap.tech"),
+    /18 or older/,
+  );
+  await assert.rejects(
+    api.signInWithGoogle("account", true, "http://evil.invalid"),
+    /HTTPS/,
+  );
+
+  // Cancellation clears pending + verifier and strips URL
+  await api.signInWithGoogle("books", true, "https://playwithlap.tech");
+  assert.match(navigated, /auth\/v1\/authorize/);
+  const cancelled = await api.handleOAuthCallback(
+    "https://playwithlap.tech/?error=access_denied&error_description=raw_secret",
+  );
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.intent, "books");
+  assert.equal(replaced, "/#books");
+  assert.ok(!cancelled.message.includes("raw_secret"));
+  assert.equal(Object.keys(temp._dump()).length, 0);
+  assert.equal(Object.keys(pending._dump()).length, 0);
+
+  // Implicit-flow tokens in hash are rejected and stripped
+  const implicit = await api.handleOAuthCallback(
+    "https://playwithlap.tech/#access_token=bad&refresh_token=worse",
+  );
+  assert.equal(implicit.status, "error");
+  assert.equal(replaced, "/");
+  assert.equal(api.signedIn, false);
+
+  // Unsolicited code without verifier/pending is rejected without calling exchange
+  const unsolicited = await api.handleOAuthCallback(
+    "https://playwithlap.tech/?code=good-code",
+  );
+  assert.equal(unsolicited.status, "error");
+  assert.equal(exchangeCalls, 0);
+
+  // Valid PKCE initiation + callback exchange
+  await api.signInWithGoogle("interest", true, "https://playwithlap.tech");
+  storage.setItem(`${AUTH_STORAGE_KEY}-flow-flow1-code-verifier`, "v-slot");
+  const ok = await api.handleOAuthCallback(
+    "https://playwithlap.tech/?code=good-code&sb_flow_id=flow1",
+  );
+  assert.equal(ok.status, "signed_in");
+  assert.equal(ok.intent, "interest");
+  assert.equal(lastFlowId, "flow1");
+  assert.equal(replaced, "/#plans");
+  assert.equal(api.signedIn, true);
+  assert.equal(api.address, "player@example.invalid");
+  assert.equal(api.userId, "u-1");
+  // Temporary verifier and pending state are always cleared after exchange
+  assert.equal(Object.keys(temp._dump()).length, 0);
+  assert.equal(Object.keys(pending._dump()).length, 0);
+
+  // Cloud backup APIs use the OAuth access token and check revisions
   const rev = "1".repeat(36);
   result = [{ revision: rev }];
   await api.save(newPlayer(21000));
   assert.equal(calls.at(-1)[1].method, "POST");
   await api.save(newPlayer(21000), rev);
-  assert.equal(calls.at(-1)[1].headers.Authorization, "Bearer session");
+  assert.equal(calls.at(-1)[1].headers.Authorization, "Bearer session-oauth");
+  assert.equal(calls.at(-1)[1].cache, "no-store");
   assert.match(calls.at(-1)[0], /revision=eq/);
   result = [];
   await assert.rejects(api.save(newPlayer(21000), rev), /changed/);
   await assert.rejects(api.remove("bad"), /Invalid/);
+
+  // 401 clears in-memory session
+  const storage401 = createAuthStorage(memStorage());
+  const api401 = backupApi(
+    "https://demo.supabase.co",
+    "sb_publishable_example",
+    async () => new Response(null, { status: 401 }),
+    {
+      storage: storage401,
+      pendingStorage: memStorage(),
+      authClient: {
+        ...authClient,
+        async signInWithOAuth() {
+          storage401.setItem(`${AUTH_STORAGE_KEY}-code-verifier`, "verifier-401");
+          return {
+            data: {
+              url: "https://demo.supabase.co/auth/v1/authorize?provider=google",
+            },
+            error: null,
+          };
+        },
+      },
+      navigate: () => {},
+      replaceUrl: () => {},
+      now: () => 1000,
+    },
+  );
+  await api401.signInWithGoogle("account", true, "https://playwithlap.tech");
+  assert.equal(
+    (await api401.handleOAuthCallback("https://playwithlap.tech/?code=good-code"))
+      .status,
+    "signed_in",
+  );
+  await assert.rejects(api401.get(), /sign in again/);
+  assert.equal(api401.signedIn, false);
+
+  // Logout clears session and calls local signOut
   await api.logout();
   assert(!api.signedIn);
+  assert.ok(signOutCalls >= 1);
   assert(!backupApi("https://demo.supabase.co", "sb_secret_never").enabled);
 });

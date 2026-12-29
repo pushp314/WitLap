@@ -11,7 +11,7 @@ import {
 } from "../src/game.ts";
 import { parsePlayer } from "../src/progress.ts";
 import { nextLevel, variant } from "../src/path.ts";
-import { backupApi } from "../src/api.ts";
+import { backupApi, createAuthStorage, AUTH_STORAGE_KEY } from "../src/api.ts";
 import { report } from "../src/report.ts";
 
 const reload = (p) => parsePlayer(JSON.parse(JSON.stringify(p)), p.lap.day);
@@ -101,20 +101,64 @@ test("Skill groups are independent, manual overrides are excluded and two misses
 });
 test("Reader requests one page, validates responses and requires the current session", async () => {
   const requests = [];
+  const temp = new Map();
+  const tempStorage = {
+    getItem: (k) => temp.get(k) ?? null,
+    setItem: (k, v) => void temp.set(k, v),
+    removeItem: (k) => void temp.delete(k),
+  };
+  const pending = new Map();
+  const pendingStorage = {
+    getItem: (k) => pending.get(k) ?? null,
+    setItem: (k, v) => void pending.set(k, v),
+    removeItem: (k) => void pending.delete(k),
+  };
+  const storage = createAuthStorage(tempStorage);
   let reply = null;
   const api = backupApi(
     "https://example.invalid",
     "sb_publishable_demo",
     async (url, options) => {
       requests.push([url, options]);
-      return Response.json(
-        url.endsWith("/verify") ? { access_token: "session-test" } : reply,
-      );
+      return Response.json(reply);
+    },
+    {
+      storage,
+      pendingStorage,
+      authClient: {
+        async signInWithOAuth() {
+          storage.setItem(`${AUTH_STORAGE_KEY}-code-verifier`, "v");
+          return {
+            data: { url: "https://example.invalid/auth/v1/authorize?provider=google" },
+            error: null,
+          };
+        },
+        async exchangeCodeForSession() {
+          return {
+            data: {
+              session: {
+                access_token: "session-test",
+                user: { id: "u-test", email: "test@example.invalid" },
+              },
+            },
+            error: null,
+          };
+        },
+        async signOut() {},
+      },
+      navigate: () => {},
+      replaceUrl: () => {},
+      now: () => 1000,
     },
   );
   await assert.rejects(api.readPage("sample", 1));
   assert.equal(requests.length, 0);
-  await api.login("test@example.invalid", "000000");
+  await api.signInWithGoogle("books", true, "https://playwithlap.tech");
+  assert.equal(
+    (await api.handleOAuthCallback("https://playwithlap.tech/?code=pkce-ok"))
+      .status,
+    "signed_in",
+  );
   await assert.rejects(api.readPage("sample", 0));
   assert.equal(await api.readPage("sample", 1), null);
   reply = { body: "only this page", total: 4 };
