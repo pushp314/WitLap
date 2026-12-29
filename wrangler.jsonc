@@ -37,7 +37,7 @@
     "production": {
       "name": "witlap",
       "main": "worker/index.ts",
-      "workers_dev": false,
+      "workers_dev": true,
       "preview_urls": false,
       "observability": {
         "enabled": true,
