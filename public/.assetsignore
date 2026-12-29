@@ -1,6 +1,7 @@
 wrangler.json
 wrangler.jsonc
 wrangler.toml
+worker
 .env
 .env.*
 .dev.vars

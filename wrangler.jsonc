@@ -1,7 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "witlap",
-  "compatibility_date": "2026-12-30",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-29",
   "workers_dev": false,
   "preview_urls": false,
   "observability": {
@@ -11,12 +12,14 @@
     }
   },
   "assets": {
+    "binding": "ASSETS",
     "directory": "./dist",
     "not_found_handling": "404-page"
   },
   "env": {
     "staging": {
       "name": "witlap-staging",
+      "main": "worker/index.ts",
       "workers_dev": true,
       "preview_urls": false,
       "observability": {
@@ -26,12 +29,14 @@
         }
       },
       "assets": {
+        "binding": "ASSETS",
         "directory": "./dist",
         "not_found_handling": "404-page"
       }
     },
     "production": {
       "name": "witlap",
+      "main": "worker/index.ts",
       "workers_dev": false,
       "preview_urls": false,
       "observability": {
@@ -41,6 +46,7 @@
         }
       },
       "assets": {
+        "binding": "ASSETS",
         "directory": "./dist",
         "not_found_handling": "404-page"
       }

@@ -11,13 +11,12 @@
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "build": "tsc --noEmit && vite build && node tools/cache.mjs",
     "preview": "vite preview --host 127.0.0.1",
-    "preview:worker": "CLOUDFLARE_ENV=staging npm run build && wrangler dev",
+    "preview:worker": "npm run build && wrangler dev --env staging",
     "check": "npm test && npm run build",
-    "deploy:staging": "CLOUDFLARE_ENV=staging npm run check && wrangler deploy",
-    "deploy:production": "CLOUDFLARE_ENV=production npm run check && wrangler deploy"
+    "deploy:staging": "npm run check && wrangler deploy --env staging",
+    "deploy:production": "npm run check && wrangler deploy --env production"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.72.4",
     "@fontsource-variable/dm-sans": "^6.0.0",
     "@fontsource-variable/plus-jakarta-sans": "^6.0.1",
     "@types/node": "^24.19.5",

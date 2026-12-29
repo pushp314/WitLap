@@ -1,5 +1,4 @@
 import { defineConfig, loadEnv } from "vite";
-import { cloudflare } from "@cloudflare/vite-plugin";
 // Refuse common secret-key mistakes before Vite can inline them into a public bundle.
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
@@ -16,7 +15,5 @@ export default defineConfig(({ mode }) => {
     )
       throw Error("Remove private credentials from VITE_ configuration.");
   }
-  return {
-    plugins: [cloudflare()]
-  };
+  return {};
 });
