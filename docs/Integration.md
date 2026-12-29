@@ -23,13 +23,14 @@ The supplied static build and standalone file are built with **empty environment
      - Under **Authentication → URL Configuration**:
        - **Site URL**: `https://playwithlap.tech`
        - **Redirect URLs** (allowlist):
-         - `https://playwithlap.tech/`
-         - `http://127.0.0.1:5179/`
+       - `https://playwithlap.tech/`
+       - `https://witlap-staging.pusprajsharma314.workers.dev/` *(staging only; remove if retired after launch)*
+       - `http://127.0.0.1:5179/` *(local dev only)*
      - **Identity linking**: Supabase Auth preserves existing `auth.users.id` UUIDs when a user signs in with Google using the same **verified** email address created by an earlier email OTP test (so `lap_backups`, `plus_interest`, and `entitlements` stay attached to the same account). Confirm automatic linking for verified emails remains enabled and never enable unverified-email auto-linking.
      - Keep **Auth CAPTCHA** OFF unless wired into `src/api.ts`. Email templates (`{{ .Token }}`) only matter if email OTP is re-enabled later after custom SMTP is configured.
 4. Copy .env.example to .env.local in the project root. Use the project origin with no path in VITE_SUPABASE_URL and the matching public sb_publishable_ key in VITE_SUPABASE_PUBLISHABLE_KEY. Use a working address for VITE_SUPPORT_EMAIL so people have a deletion channel. No secret keys, database passwords or private SMTP details in any VITE_ field. Leave the other two values empty unless testing the independent beta form.
 5. Restart dev or run npm run check and upload the new dist contents. In the app choose the menu at top right, then Save or restore. No sign-in option generally means a missing setting, bad key format, old bundle or stale service worker. The release expects a hosted HTTPS Supabase URL. Custom local Supabase HTTP requires an explicit development adapter.
-6. For a rollback, redeploy the last known good frontend folder or rebuild without public settings. This does not erase user data or turn off database endpoints. Review retention, account removal and incident response separately.
+6. For a rollback on Cloudflare Workers Static Assets, run `npx wrangler deployments list --name witlap` and `npx wrangler rollback <VERSION_ID> --name witlap` (or roll back in **Dashboard → Workers → witlap → Deployments**), or rebuild without public settings. This does not erase user data or roll back database migrations/endpoints. Review retention, account removal and incident response separately.
 
 ## Data contracts
 

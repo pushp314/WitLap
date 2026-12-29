@@ -31,6 +31,8 @@ npm run preview
 
 The last command serves the production build locally. The service worker is registered only in production on HTTP(S). Use localhost or HTTPS for installation and offline tests. Open the generated WitLap_Preview.html directly for a portable demo. This version embeds the fonts, illustrations and logic. Installation requires hosting. File URL storage depends on the browser.
 
+**Official hosting (v4+):** Cloudflare Workers Static Assets (`wrangler.jsonc`, `@cloudflare/vite-plugin`, pinned `wrangler` CLI). See [docs/V4.md](docs/V4.md) for staging (`witlap-staging`), production (`witlap`), rollback, GitHub-based builds, and custom domain (`playwithlap.tech`) instructions. Keep Hostinger/VPS notes below only if self-hosting a static `dist/` build elsewhere.
+
 ## Publish to playwithlap.tech
 
 1. Confirm the domain spelling, DNS control and hosting. A registered domain alone does not tell you where its web files are served. Use a dedicated origin with a valid certificate. The worker controls the root. Do not use a subfolder or an origin that already hosts another app.

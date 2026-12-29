@@ -5,7 +5,19 @@ const files = readdirSync("dist", { recursive: true, withFileTypes: true })
   .map((f) => f.parentPath.slice(4).split("\\").join("/") + "/" + f.name)
   .filter(
     (x) =>
-      !["/_headers", "/404.html", "/sw.js", "/social.jpg", "/pip-intro.mp4"].includes(x),
+      ![
+        "/_headers",
+        "/.assetsignore",
+        "/404.html",
+        "/sw.js",
+        "/social.jpg",
+        "/pip-intro.mp4",
+        "/wrangler.json",
+        "/wrangler.jsonc",
+        "/wrangler.toml",
+      ].includes(x) &&
+      !/^\/(?:\.env|\.dev\.vars)(?:$|\.)/i.test(x) &&
+      !x.endsWith(".map"),
   )
   .sort();
 const hash = createHash("sha256");

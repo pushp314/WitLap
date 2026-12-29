@@ -1,0 +1,12 @@
+wrangler.json
+wrangler.jsonc
+wrangler.toml
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.map
+docs
+supabase
+tools
+tests
