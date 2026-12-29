@@ -73,8 +73,21 @@
             <button data-page="stats" data-act="stats">
               <i data-icon="stats"></i><span>Progress</span>
             </button>
+            <button data-page="discover" data-act="discover">
+              <i data-icon="shelf"></i><span>Library</span>
+            </button>
           </nav>
           <div class="controls">
+            <button
+              class="roundBtn"
+              id="voice"
+              aria-label="Pip’s voice"
+              aria-pressed="false"
+              title="Turn on Pip’s voice"
+              data-act="voice"
+            >
+              <i data-icon="muted"></i><i data-icon="audio"></i>
+            </button>
             <button data-act="install" class="pill">
               <i data-icon="install"></i>Install app
             </button>
@@ -132,14 +145,15 @@
               </h1>
             </div>
             <p class="subtitle">
-              Five puzzles a day. Answer first, then decide whether to trust
-              Pip’s simulated AI advice.
+              Five quick puzzles. Pick your answer first, then check Pip’s
+              reasoning. His scripted advice can be wrong.
             </p>
             <div class="guideRow">
               <button data-act="movie" class="how">
                 <i data-icon="play"></i>Meet Pip · 21s</button
               ><span class="estimate"><i data-icon="time"></i>5 min</span>
             </div>
+            <div id="pace"></div>
           </section>
           <div class="stage">
             <section
@@ -156,11 +170,13 @@
             </p>
           </div>
         </main>
+        <div id="trail" hidden></div>
         <main id="page" tabindex="-1" hidden></main>
         <footer>
           <span>© 2026 WitLap</span>
           <div>
-            <button data-act="research">Research</button
+            <button data-act="discover">Research</button
+            ><button data-act="books">Books</button
             ><button data-act="plans">Plans</button
             ><button data-act="privacy">Privacy</button
             ><button data-act="feedback">Feedback</button>
@@ -171,6 +187,7 @@
     <dialog id="dialog" aria-labelledby="dialogTitle">
       <div id="sheet"></div>
     </dialog>
+    <div id="pipCaption" role="status"></div>
     <div id="notice" role="status"></div>
     <script type="module" src="/src/app.ts"></script>
   </body>

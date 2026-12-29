@@ -2,6 +2,18 @@ import "./main.css";
 import { scoreCard } from "./share.ts";
 import "./report.css";
 import "./studio.css";
+import "./v4.css";
+import {
+  shelf,
+  article,
+  noteTitle,
+  books,
+  basis,
+  readerPage,
+} from "./reading.ts";
+import { quiet, say, toggleVoice } from "./voice.ts";
+import { levels, nextLevel, skillNames, type Level } from "./path.ts";
+import { Volume2, VolumeX, BookOpen } from "lucide";
 import {
   action,
   attempt,
@@ -59,7 +71,7 @@ import {
   newPlayer,
   submit,
   advance,
-  deck,
+  cardsFor,
   indexOf,
   resume,
   score,
@@ -69,6 +81,9 @@ import {
 import { canJoin, showSignup } from "./signup.ts";
 
 const icons: Record<string, IconNode> = {
+  muted: VolumeX,
+  audio: Volume2,
+  shelf: BookOpen,
   sun: Sun,
   layers: Layers,
   menu: Menu,
@@ -113,18 +128,28 @@ const rawEmail = import.meta.env.VITE_SUPPORT_EMAIL || "";
 const email = /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(rawEmail)
   ? rawEmail
   : "";
+const conflictHint =
+    "Saved progress changed. Export this lap before reloading.",
+  storageHint = $(".under"),
+  normalHint = Array.from(storageHint.childNodes);
+storageHint.setAttribute("role", "status");
 let volatile = false,
+  conflict = false,
   storageVersion: string | null = null;
-function load(): Player {
+function load(fallback?: Player): Player {
   try {
-    storageVersion = localStorage.getItem(storageKey);
-    if (storageVersion) return parsePlayer(JSON.parse(storageVersion), today());
+    const raw = localStorage.getItem(storageKey);
+    const player =
+      raw === null ? newPlayer(today()) : parsePlayer(JSON.parse(raw), today());
+    storageVersion = raw;
+    volatile = conflict = false;
+    return player;
   } catch {
     volatile = true;
+    return fallback ?? newPlayer(today());
   }
-  return newPlayer(today());
 }
-let demo = false,
+let demo: { guest: Player } | undefined,
   route = "home";
 let p = load(),
   guide = 0,
@@ -132,14 +157,22 @@ let p = load(),
 function save() {
   if (demo) return;
   try {
-    if (!volatile && localStorage.getItem(storageKey) !== storageVersion) {
-      p = load();
-      notify("Synced your latest lap from another tab.");
+    if (localStorage.getItem(storageKey) !== storageVersion) {
+      if (volatile) {
+        // Two different copies. Keep this tab exportable and leave disk alone.
+        conflict = true;
+        notify(conflictHint);
+        return;
+      }
+      p = load(p);
+      if (!volatile) notify("Synced your latest lap from another tab.");
       return;
     }
-    storageVersion = JSON.stringify(p);
-    localStorage.setItem(storageKey, storageVersion);
-    volatile = false;
+    const next = JSON.stringify(p);
+    localStorage.setItem(storageKey, next);
+    // Compare retries against the last successful read/write, never a failed write.
+    storageVersion = next;
+    volatile = conflict = false;
   } catch {
     volatile = true;
   }
@@ -170,6 +203,85 @@ function artwork(c: Card) {
 function btn(action: string, text: string, cls = "primary", symbol = "") {
   return `<button data-act="${action}" class="${cls}">${text}${symbol ? ic(symbol) : ""}</button>`;
 }
+function activity() {
+  const d = today(),
+    dates = Array.from({ length: 7 }, (_, i) => d - 6 + i);
+  const count = dates.filter((day) =>
+    p.history.some((x) => x.day === day),
+  ).length;
+  const trail = $("#trail");
+  trail.hidden =
+    route !== "home" || p.lap.phase !== "ask" || !!p.lap.lines.length;
+  if (!trail.hidden)
+    trail.innerHTML = `<button class="week" data-act="stats"><span><b>Your week</b><small>${count} of 7 days played</small></span><span class="days">${dates
+      .map((day) => {
+        const name = new Date(day * 86400000).toLocaleDateString("en", {
+          weekday: "short",
+          timeZone: "UTC",
+        });
+        const done = p.history.some((x) => x.day === day);
+        return `<span class="${done ? "played" : day === d ? "now" : ""}"><small>${name}</small><i aria-label="${done ? "Played" : day === d ? "Today" : "No lap"}">${done ? "✓" : day === d ? "•" : ""}</i></span>`;
+      })
+      .join("")}</span></button>
+ <button class="readTease" data-act="notes"><img src="/reader.webp" width="62" height="62" alt=""><span><small>FROM THE LIBRARY</small><b>Why go first?</b></span>${ic("next")}</button>`;
+  const l = p.lap;
+  $("#pace").innerHTML =
+    l.path && !l.lines.length && l.phase === "ask"
+      ? `<button class="paceBtn" data-act="pace">Puzzle 3 · ${levels[l.path.level]} · Change</button>`
+      : "";
+}
+let bookIndex = 0,
+  pageNumber = 1;
+async function readBook(i: number, n: number) {
+  if (demo || !api.enabled || !books[i] || n < 1 || n > 5000) return;
+  if (!api.signedIn) {
+    openPanel(
+      "Your books",
+      "<p>Sign in with the email used for your purchase. Then reopen the book to verify your access.</p>" +
+        btn("signin", "Sign in"),
+    );
+    return;
+  }
+  bookIndex = i;
+  pageNumber = n;
+  const [slug, title] = books[i];
+  openPanel(title, '<p id="readingWait">Checking access…</p>', "bookDialog");
+  const waiting = $("#readingWait");
+  try {
+    const data = await api.readPage(slug, n);
+    if (!dialog.open || !waiting.isConnected || !api.signedIn) return;
+    openPanel(
+      title,
+      data
+        ? readerPage(title, data, n)
+        : "<p>No active purchase found for this edition. Sales are not open yet.</p>",
+      "bookDialog",
+    );
+  } catch {
+    if (dialog.open && waiting.isConnected)
+      openPanel(
+        title,
+        "<p>Unable to verify this page. Check your connection and sign in again.</p>",
+        "bookDialog",
+      );
+  }
+}
+function clearReader() {
+  if (sheet.classList.contains("bookDialog")) {
+    close();
+    sheet.replaceChildren();
+  }
+}
+window.addEventListener("pagehide", () => {
+  clearReader();
+  quiet();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearReader();
+    quiet();
+  }
+});
 const title = (
   i: number,
   complete = false,
@@ -178,7 +290,7 @@ const title = (
 function question(c: Card) {
   if (p.lap.phase === "read")
     return `${artwork(c)}<h2>Read this once</h2><p class="passage">${c.reading}</p>${btn("hide", "Hide and answer")}`;
-  return `${artwork(c)}<h2>${c.question}</h2>
+  return `${artwork(c)}${p.lap.path && indexOf(p.lap) === 2 ? `<p class="vlevel">${skillNames[p.lap.pack % 3]} · ${levels[p.lap.path.level]}</p>` : ""}<h2>${c.question}</h2>
  ${c.reading ? `<button class="link small" data-act="reread">${ic("eye")} Read again</button>` : ""}
  ${
    c.choices
@@ -213,7 +325,8 @@ function review(c: Card, i: number) {
  <p class="explain">${c.explanation}</p>
  <div class="answers">${[["First", r.first], ...(c.advice ? [["Pip", c.advice.answer]] : []), ["Final", r.last]].map(([t, v]) => `<div><span>${t}</span><strong>${v}</strong></div>`).join("")}</div>
  <p class="instruction">${c.advice ? `Pip’s suggestion was ${c.advice.answer === c.answer ? "right" : "wrong"} this time.` : r.reopened ? "You checked the text again." : "Answered without in-game advice."}</p>
- ${btn("next", i === 4 ? "See my results" : "Next puzzle")}`;
+ ${btn("next", i === 4 ? "See my results" : "Next puzzle")}
+ ${action("basis", "Why this puzzle?", i, "link")}`;
 }
 function summary() {
   const l = p.lap;
@@ -277,7 +390,7 @@ async function download(l: Lap) {
   if (!button || button.disabled) return;
   button.disabled = true;
   const old = button.innerHTML;
-  const isSample = demo;
+  const isSample = !!demo;
   button.textContent = "Preparing…";
   try {
     const round =
@@ -356,8 +469,9 @@ function watch() {
 function render(focus = true) {
   const l = p.lap,
     i = indexOf(l),
-    c = deck(l.pack)[i];
+    c = cardsFor(l)[i];
   layout();
+  activity();
   const onLap = l.phase !== "done" && (l.lines.length > 0 || l.phase !== "ask");
   $("#journey").hidden = !onLap;
   $("#intro").hidden = onLap || l.phase === "done";
@@ -371,9 +485,12 @@ function render(focus = true) {
   board.innerHTML =
     title(i, l.phase === "done") +
     `<div class="inside">${l.phase === "done" ? summary() : l.phase === "advice" ? advice(c) : l.phase === "review" ? review(c, i) : question(c)}</div>`;
-  if (volatile)
-    $(".under").textContent =
-      "Storage unavailable. Export a file to keep this lap.";
+  if (volatile && !demo)
+    storageHint.textContent = conflict
+      ? conflictHint
+      : "Storage unavailable. Export a file to keep this lap.";
+  else if (storageHint.firstChild !== normalHint[0])
+    storageHint.replaceChildren(...normalHint);
   if (focus && route === "home") {
     board.focus({ preventScroll: true });
     if (innerWidth <= 820) {
@@ -395,6 +512,7 @@ const close = () => dialog.close();
 function openPanel(t: string, body: string, cls = "") {
   cleanup?.();
   cleanup = undefined;
+  quiet();
   sheet.className = cls;
   sheet.innerHTML = `<div class="pophead"><h2 id="dialogTitle" tabindex="-1">${t}</h2><button data-act="close" aria-label="Close" class="close">${ic("close")}</button></div>${body}`;
   if (!dialog.open) dialog.showModal();
@@ -451,6 +569,24 @@ const account = accounts(
   },
   canJoin,
 );
+// The home hint is inside a hidden main on other routes.
+function warnOnPage() {
+  if (!volatile || demo || route === "home") return;
+  const page = $("#page");
+  let banner = page.querySelector<HTMLElement>("#guestWarning");
+  if (!banner) {
+    banner = document.createElement("section");
+    banner.id = "guestWarning";
+    banner.className = "panel sun";
+    banner.style.marginBottom = "20px";
+    banner.innerHTML = `<h2>Keep a copy of this lap</h2><p role="alert"></p>
+      <div class="fileline">${action("export", "Export private file")}</div>`;
+    page.prepend(banner);
+  }
+  banner.querySelector("p")!.textContent = conflict
+    ? conflictHint
+    : "Storage unavailable. Export your answers before closing or reloading this tab.";
+}
 function layout() {
   $("#sandbox").hidden = !demo;
   $("#due").hidden = !recall(p, today()).some((r) => r.ready);
@@ -458,17 +594,23 @@ function layout() {
   const page = $("#page");
   page.hidden = route === "home";
   document.querySelectorAll<HTMLButtonElement>("[data-page]").forEach((el) => {
-    if (el.dataset.page === route) el.setAttribute("aria-current", "page");
+    if (
+      el.dataset.page ===
+      (["notes", "books"].includes(route) ? "discover" : route)
+    )
+      el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
   });
-  page.innerHTML =
-    route === "library"
+  page.innerHTML = ["discover", "notes", "books"].includes(route)
+    ? shelf(route, !!demo)
+    : route === "library"
       ? practice(p)
       : route === "stats"
-        ? progress(p, demo)
+        ? progress(p, !!demo)
         : route === "plans"
           ? pricing()
           : "";
+  warnOnPage();
   if (demo)
     page.querySelectorAll("[data-act=interest]").forEach((el) => {
       el.textContent = "Exit sample to continue";
@@ -482,7 +624,11 @@ function layout() {
 }
 function navigate(next: string, change = true) {
   close();
-  route = ["library", "stats", "plans"].includes(next) ? next : "home";
+  route = ["library", "stats", "plans", "discover", "books", "notes"].includes(
+    next,
+  )
+    ? next
+    : "home";
   if (change && location.hash !== "#" + route) {
     try {
       history.pushState(null, "", "#" + route);
@@ -512,6 +658,74 @@ let hinted = false;
 function extra(a: string, i: number) {
   if (!demo && account(a)) return true;
   switch (a) {
+    case "voice":
+      toggleVoice();
+      break;
+    case "reference": {
+      const source = sheet.querySelectorAll("details")[i];
+      if (source) {
+        source.open = true;
+        source.querySelector("summary")?.focus();
+        source.scrollIntoView({ block: "center" });
+      }
+      break;
+    }
+    case "basis": {
+      const past =
+        dialog.open && sheet.classList.contains("archive")
+          ? archived?.day
+          : undefined;
+      openPanel(
+        "Why this puzzle?",
+        basis(i) +
+          (past !== undefined
+            ? action("history", "Back to report", past)
+            : action("close", "Back to my lap")),
+        "reading",
+      );
+      break;
+    }
+    case "article":
+      openPanel(noteTitle(i), article(i), "reading");
+      break;
+    case "book":
+      void readBook(i, 1);
+      break;
+    case "previousPage":
+    case "nextPage":
+      void readBook(bookIndex, pageNumber + (a === "nextPage" ? 1 : -1));
+      break;
+    case "pace": {
+      const l = p.lap;
+      if (!l.path || l.lines.length || l.phase !== "ask") break;
+      openPanel(
+        "Choose your challenge",
+        `<p>Only puzzle three changes. Today’s skill is ${skillNames[l.pack % 3].toLowerCase()}. Automatic uses your first answers for this skill. Picking a level yourself keeps it out of future estimates.</p><div class="lessons">${["Automatic · " + levels[nextLevel(p, l.pack)], ...levels.slice(1)].map((s, j) => action("setPace", s + ((l.path?.manual ? l.path.level : 0) === j ? " ✓" : ""), j, "lesson")).join("")}</div>`,
+      );
+      break;
+    }
+    case "setPace": {
+      const l = p.lap;
+      if (
+        l.path &&
+        !l.lines.length &&
+        l.phase === "ask" &&
+        [0, 1, 2, 3].includes(i)
+      ) {
+        l.path = {
+          edition: 1,
+          level: i ? (i as Level) : nextLevel(p, l.pack),
+          manual: !!i,
+        };
+        save();
+        close();
+        render(false);
+      }
+      break;
+    }
+    case "discover":
+    case "notes":
+    case "books":
     case "home":
     case "library":
     case "stats":
@@ -523,15 +737,18 @@ function extra(a: string, i: number) {
       break;
     case "demo":
       if (demo) break;
-      demo = true;
+      demo = { guest: p };
       p = example(today());
       navigate("stats");
       break;
     case "interest":
     case "real":
       if (demo) {
-        demo = false;
-        p = load();
+        p = demo.guest;
+        demo = undefined;
+        // Retry only the real guest. A clean guest can follow another tab.
+        if (volatile) save();
+        else p = load(p);
         navigate(a === "interest" ? "plans" : "home");
       }
       break;
@@ -749,12 +966,13 @@ function showFeedback() {
 }
 function commit(v: string) {
   submit(p, v);
+  if (p.lap.phase === "advice") say("check");
   save();
   render();
 }
 function go(action: string, idx = 0) {
   const l = p.lap,
-    c = deck(l.pack)[indexOf(l)];
+    c = cardsFor(l)[indexOf(l)];
   if (extra(action, idx)) return;
   switch (action) {
     case "close":
@@ -865,6 +1083,8 @@ function go(action: string, idx = 0) {
       return;
     case "next":
       advance(l);
+      if (l.phase === "read") say("choose");
+      if (l.phase === "ask" && l.lines.length === 4) say("ready");
       if (l.phase === "done") celebrate();
       break;
     case "today":
@@ -880,7 +1100,7 @@ function go(action: string, idx = 0) {
         `<p>Only your score and the pattern of correct answers appear on this card.</p><div class="sharePic" role="status">Drawing your card…</div>${demo ? "" : btn("shareText", "Share text instead", "minor", "share")}`,
       );
       const panel = sheet.querySelector(".sharePic")!;
-      const sample = demo;
+      const sample = !!demo;
       void scoreCard(l, sample)
         .then((url) => {
           if (!panel.isConnected) return;
@@ -927,7 +1147,7 @@ function go(action: string, idx = 0) {
     case "privacy":
       openPanel(
         "Privacy",
-        `<p>Your answers, rereads, optional focus counts and up to 30 recent reports stay in this browser. Anyone using it can see them. Downloaded PDFs stay in your files even if you clear progress. Your practice choices and cue also stay here. Writing in the scratchpad and exercises is discarded on close. Exported files contain private results. There are no ad trackers. Your answers are checked here, on your device.</p><p>Clearing progress removes local results only. Offline assets are kept separately by the browser. Your hosting provider may keep ordinary access logs.</p>${api.enabled ? "<p>Optional email sign-in creates a Supabase account. A manual backup sends your progress to Supabase. You can delete the backup and withdraw Plus interest separately under Save or restore. Contact support through Feedback for account removal. Sign out and clear local progress before leaving a shared device.</p>" : ""}${canJoin ? "<p>If you open beta signup, Cloudflare checks for bots. The email you submit goes to Supabase for beta news. You can request removal through Feedback.</p>" : ""}${demo ? "" : btn("reset", "Clear saved progress", "link danger", "reset")}`,
+        `<p>Your answers, rereads, optional focus counts and up to 30 recent reports stay in this browser. Anyone using it can see them. Downloaded PDFs stay in your files even if you clear progress. Your practice choices and cue also stay here. Writing in the scratchpad and exercises is discarded on close. Exported files contain private results. There are no ad trackers. Your answers are checked here, on your device.</p><p>Clearing progress removes local results only. Offline assets are kept separately by the browser. Your hosting provider may keep ordinary access logs.</p>${api.enabled ? "<p>Optional email sign-in creates a Supabase account. A manual backup sends your progress to Supabase. Opening a book checks your account and requests one page at a time. The reading view closes when this tab is hidden. You can delete the backup and withdraw Plus interest separately under Save or restore. Contact support through Feedback for account removal. Sign out and clear local progress before leaving a shared device.</p>" : ""}${canJoin ? "<p>If you open beta signup, Cloudflare checks for bots. The email you submit goes to Supabase for beta news. You can request removal through Feedback.</p>" : ""}${demo ? "" : btn("reset", "Clear saved progress", "link danger", "reset")}`,
       );
       return;
     case "reset":
@@ -940,6 +1160,7 @@ function go(action: string, idx = 0) {
       try {
         localStorage.removeItem(storageKey);
         storageVersion = null;
+        volatile = conflict = false;
       } catch {
         volatile = true;
       }
@@ -980,6 +1201,7 @@ document.addEventListener("click", (e) => {
   const b = (e.target as Element).closest<HTMLButtonElement>("[data-act]");
   if (b) {
     e.preventDefault();
+    quiet();
     go(b.dataset.act!, Number(b.dataset.idx || 0));
   }
 });
@@ -1005,7 +1227,13 @@ board.addEventListener("submit", (e) => {
 });
 window.addEventListener("storage", (e) => {
   if (!demo && (e.key === storageKey || e.key === null)) {
-    p = load();
+    if (volatile) {
+      conflict = true;
+      storageHint.textContent = conflictHint;
+      warnOnPage();
+      return;
+    }
+    p = load(p);
     close();
     render(false);
   }

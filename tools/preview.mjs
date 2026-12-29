@@ -44,5 +44,9 @@ for (const k of [
   if (!html.includes(path)) throw Error("Missing asset " + k);
   html = html.replaceAll(path, data(path, "image/webp"));
 }
+for (const name of ["hello", "check", "choose", "ready"]) {
+  const path = "/pip-" + name + ".mp3";
+  html = html.replaceAll(path, data(path, "audio/mpeg"));
+}
 html = html.replaceAll("/pip-intro.mp4", data("/pip-intro.mp4", "video/mp4"));
 fs.writeFileSync("WitLap_Preview.html", html);

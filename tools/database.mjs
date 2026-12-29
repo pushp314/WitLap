@@ -11,7 +11,11 @@ try {
  create function auth.uid() returns uuid language sql stable as $$select current_setting('request.jwt.claim.sub')::uuid$$;
  grant usage on schema auth to authenticated;
  insert into auth.users values ('${user1}'),('${user2}');`);
-  for (const n of ["202612280001_beta", "202612280002_progress"])
+  for (const n of [
+    "202612280001_beta",
+    "202612280002_progress",
+    "202612290001_reader",
+  ])
     await pg.exec(readFileSync("supabase/migrations/" + n + ".sql", "utf8"));
   const run = (q) => pg.query(q).then((r) => r.rows);
   await pg.exec("set role anon");
@@ -63,6 +67,74 @@ try {
   assert.equal((await run(`delete from plus_interest returning *`)).length, 1);
   console.log(
     "PASS: migrations, RLS, two accounts, guest restrictions, stale revisions, constraints, interest and owner deletion",
+  );
+  const read = async (n = 1) =>
+    (await run(`select public.read_book_page('sample',${n}) as page`))[0].page;
+  const as = async (sub) =>
+    pg.exec(
+      `reset role; set role authenticated; set request.jwt.claim.sub='${sub}'`,
+    );
+  const order = "aaaa0000-0000-4000-a000-000000000007";
+  await pg.exec(`reset role;
+    insert into witlap_private.books values ('sample','Example',100,'INR',2,true);
+    insert into witlap_private.book_pages values ('sample',1,'Page one'),('sample',2,'Page two');
+    insert into witlap_private.orders(id,buyer,book_slug,request_id,amount_paise)
+      values ('${order}','${user1}','sample',gen_random_uuid(),100);
+    set role anon`);
+  await assert.rejects(read(), /permission denied/);
+  await as(user1);
+  for (const t of [
+    "books",
+    "book_pages",
+    "orders",
+    "payment_events",
+    "entitlements",
+  ])
+    await assert.rejects(
+      run("select * from witlap_private." + t),
+      /permission denied/,
+    );
+  await assert.rejects(
+    run("update witlap_private.orders set state='captured'"),
+    /permission denied/,
+  );
+  assert.equal(await read(), null);
+  await pg.exec("reset role");
+  await assert.rejects(
+    run(
+      `insert into witlap_private.entitlements(order_id,buyer,book_slug) values('${order}','${user2}','sample')`,
+    ),
+    /foreign key/,
+  );
+  await pg.exec(
+    `insert into witlap_private.entitlements(order_id,buyer,book_slug) values('${order}','${user1}','sample')`,
+  );
+  await as(user1);
+  assert.equal(await read(), null);
+  await pg.exec(
+    `reset role; update witlap_private.orders set provider_order='ord_test',provider_payment='pay_test',state='captured'`,
+  );
+  await as(user1);
+  assert.deepEqual(await read(2), { body: "Page two", total: 2 });
+  for (const n of [0, 3, 5001]) assert.equal(await read(n), null);
+  await as(user2);
+  assert.equal(await read(), null);
+  for (const change of [
+    "update books set published=false",
+    "update orders set state='refunded'",
+    "update entitlements set revoked_at=now()",
+  ]) {
+    await pg.exec(
+      "reset role; begin; update witlap_private." + change.substring(7),
+    );
+    await as(user1);
+    assert.equal(await read(), null);
+    await pg.exec("rollback");
+  }
+  await as(user1);
+  assert.deepEqual(await read(), { body: "Page one", total: 2 });
+  console.log(
+    "PASS: reader roles, ownership, cross-account access, page bounds, pending, capture, unpublish, refund and revocation",
   );
 } finally {
   await pg.close();

@@ -98,6 +98,29 @@ export function backupApi(
       jwt = res.access_token;
       address = email;
     },
+    async readPage(slug: string, page: number) {
+      if (
+        !Number.isInteger(page) ||
+        page < 1 ||
+        page > 5000 ||
+        !/^[a-z0-9-]{1,96}$/.test(slug)
+      )
+        throw new SyncError("Invalid book or page.");
+      const data = await call("/rest/v1/rpc/read_book_page", "POST", {
+        book_slug: slug,
+        page_no: page,
+      });
+      if (!data) return null;
+      if (
+        typeof data.body !== "string" ||
+        Array.from(data.body).length > 12000 ||
+        !Number.isSafeInteger(data.total) ||
+        data.total < page ||
+        data.total > 5000
+      )
+        throw new SyncError("Page is unavailable.");
+      return { body: data.body, total: data.total as number };
+    },
     async logout() {
       try {
         await call("/auth/v1/logout?scope=local", "POST");

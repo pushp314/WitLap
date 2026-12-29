@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 const files = readdirSync("dist", { recursive: true, withFileTypes: true })
   .filter((x) => x.isFile())
   .map((f) => f.parentPath.slice(4).split("\\").join("/") + "/" + f.name)
-  .filter((x) => !["/sw.js", "/social.jpg", "/pip-intro.mp4"].includes(x))
+  .filter(
+    (x) =>
+      !["/_headers", "/sw.js", "/social.jpg", "/pip-intro.mp4"].includes(x),
+  )
   .sort();
 const hash = createHash("sha256");
 for (const file of files) hash.update(file).update(readFileSync("dist" + file));

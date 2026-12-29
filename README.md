@@ -1,4 +1,8 @@
-# WitLap v3
+# WitLap v4 · launch candidate
+
+**Start with [the v4 guide](docs/V4.md).** This branch extends v3. The first lap and old reports retain their original keys. New laps personalise puzzle three by skill. The Library contains 19 source summaries, three WitLap notes and two forthcoming titles. Pip’s short voice cues are optional. Only user progress and score reports are exportable through the app.
+
+**Release boundary.** The guest build works without a server. The included database migration and per-page reader need staging verification. No manuscripts, prices for books, payment integration or live credentials ship here. Do not accept money against this build.
 
 A mobile-first PWA with 14 rotating daily sets, 25 extra exercises, a private Think First scratchpad, a three-day memory check, optional focus exercise, 30-lap history, on-device PDF and score image. Scripted advice, no live model, no ad trackers and no mandatory account.
 
@@ -30,7 +34,7 @@ The last command serves the production build locally. The service worker is regi
 ## Publish to playwithlap.tech
 
 1. Confirm the domain spelling, DNS control and hosting. A registered domain alone does not tell you where its web files are served. Use a dedicated origin with a valid certificate. The worker controls the root. Do not use a subfolder or an origin that already hosts another app.
-2. If using Hostinger file hosting, back up the existing document root and use a clean site. Extract ONLY WitLap_v3_Hostinger.zip so that index.html and sw.js are directly in public_html. Remove the uploaded ZIP afterwards. If using a VPS, point the HTTPS vhost root to the contents of dist/ instead. No Node server is needed in production.
+2. If using Hostinger file hosting, back up the existing document root and use a clean site. Copy only the contents of the new dist/ build so that index.html and sw.js are directly in public_html. Remove the uploaded ZIP afterwards. If using a VPS, point the HTTPS vhost root to the contents of dist/ instead. No Node server is needed in production.
 3. Keep index.html, sw.js, the web manifest and fixed-name images revalidating on update. Use immutable caching only on hashed assets. Serve .webmanifest as application/manifest+json and .js as JavaScript. Redirect aliases to the canonical HTTPS apex. Do not redirect missing asset requests to index.html.
 4. Upload new assets before switching the HTML and worker. Keep the prior build through the transition. Close all tabs and reopen online to test the updated cache. To roll back, restore the entire previous build, including the worker. Verify offline reload again.
 5. Never upload the source ZIP, docs, .env files, database migration or server credentials to the static web root. To use another domain, replace playwithlap.tech in index.html and src/app.ts, update APP_ORIGIN and the bot-widget hostname, rebuild and verify the public share link before inviting users.

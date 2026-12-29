@@ -1,12 +1,12 @@
-# WitLap v3 configuration and test plan
+# WitLap v4 configuration and test plan
 
 ## Choose a deployment
 
-The distributed Hostinger archive and standalone file are built with **empty environment values**. They collect no accounts, email or payment. A user can play, practice, view history and move a JSON file manually. The Supabase code is in the source bundle. To use it, configure the source and create a new dist build. Moving .env files to a static server does nothing and risks disclosure.
+The supplied static build and standalone file are built with **empty environment values**. They collect no accounts, email or payment. A user can play, practice, view history and move a JSON file manually. The Supabase code is in the source bundle. To use it, configure the source and create a new dist build. Moving .env files to a static server does nothing and risks disclosure.
 
 ## Account configuration
 
-1. Start a dedicated Supabase staging project. In SQL Editor apply supabase/migrations/202612280001_beta.sql then 202612280002_progress.sql once, in order. Skip a migration if it was previously applied. The beta table remains locked if unused. If using CLI migrations, keep migration history consistent. Do not combine manual and CLI application of the same statements.
+1. Start a dedicated Supabase staging project. In SQL Editor apply supabase/migrations/202612280001_beta.sql then 202612280002_progress.sql and 202612290001_reader.sql once, in order. See [the reader contract](V4.md). Skip a migration if it was previously applied. The beta table remains locked if unused. If using CLI migrations, keep migration history consistent. Do not combine manual and CLI application of the same statements.
 2. Check Data API is enabled for the public schema. Verify RLS and role grants. The authenticated user must have SELECT and DELETE for their own rows and only the granted column rights for writes. Anon has no privileges. Never change to an unrestricted policy to fix an authentication error.
 3. Enable email sign-up under Authentication. Set Site URL to your exact HTTPS origin. Put the literal template value {{ .Token }} in both Magic Link and Confirm signup templates. For example, "Your WitLap sign-in code is {{ .Token }}. Enter it only in the window where you requested it." Do not ask users to send you codes. Verify sender, SMTP, Auth rate limits and both returning and first-time sign-in. Default email service may be restricted to team addresses. Use custom SMTP for public delivery. If you require a CAPTCHA at Auth level you must also integrate its token into the OTP call. The separate signup widget does not protect Auth.
 4. Copy .env.example to .env.local in the project root. Use the project origin with no path in VITE_SUPABASE_URL and the matching public sb_publishable_ key in VITE_SUPABASE_PUBLISHABLE_KEY. Use a working address for VITE_SUPPORT_EMAIL so people have a deletion channel. No secret keys, database passwords or private SMTP details in any VITE_ field. Leave the other two values empty unless testing the independent beta form.

@@ -9,7 +9,7 @@ import {
 } from "./progress.ts";
 import { dateLabel } from "./report.ts";
 import { tasks, tracks, esc } from "./challenges.ts";
-import { today, deck, indexOf, type Lap } from "./game.ts";
+import { today, cardsFor, indexOf, type Lap } from "./game.ts";
 export const label: Record<Rating, string> = {
   solo: "Solved solo",
   help: "With a hint",
@@ -27,8 +27,8 @@ const dayName = (d: number) =>
 export function journey(l: Lap) {
   const i = indexOf(l),
     a = l.phase === "advice",
-    answers = deck(l.pack);
-  return `<div class="journey">${picture(a ? "/detective.webp" : i === 1 ? "/reader.webp" : "/pip.webp")}<p class="tag">Daily Lap · ${dateLabel(l.day)}</p><h2>${a ? "Does Pip have a point?" : l.phase === "review" ? "Check the reasoning." : "Take your time."}</h2><p>${a ? "Look for a detail that could prove the suggestion wrong." : "Your first answer is saved. You can pause and come back on this device."}</p><ol>${[
+    answers = cardsFor(l);
+  return `<div class="journey">${picture(a ? "/detective.webp" : i === 1 ? "/reader.webp" : "/pip.webp")}<p class="tag">Daily Lap · ${dateLabel(l.day)}</p><h2>${a ? "Does Pip have a point?" : l.phase === "review" ? "Check the reasoning." : "Take your time."}</h2><p>${a ? "Look for a detail that could prove the suggestion wrong." : "Check the question at your own pace. Your first choice stays on your report."}</p><ol>${[
     "Money maths",
     "Read & recall",
     "Work it out",
@@ -45,7 +45,7 @@ export function practice(p: Player) {
   const queue = recall(p, today()),
     r = queue[0];
   const plan = r?.ready
-    ? `<p class="tag">From ${dateLabel(r.card.day)} · Self-check</p><h2>Can you still solve it?</h2><p>Try a related problem without Pip. The rule was “${r.card.rows[r.card.idx].title}”.</p>${action("recall", "Try from memory", r.card.day, "how")}`
+    ? `<p class="tag">From ${dateLabel(r.card.day)} · Self-check</p><h2>Can you still solve it?</h2><p>Try a related problem without Pip. You can check your reasoning afterwards.</p>${action("recall", "Try from memory", r.card.day, "how")}`
     : `<p class="tag">Think First · Private scratchpad</p><h2>Before you ask AI.</h2><p>Give a real problem one attempt of your own. Then decide what help you need.</p>${action("pad", "Open scratchpad", 0, "how")}`;
   const list = tracks
     .map(([title, sub, art, time], i) => {

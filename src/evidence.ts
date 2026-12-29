@@ -22,7 +22,7 @@ export const sources = [
     "Trying again later",
     "Cepeda et al. · 2006",
     "https://pubmed.ncbi.nlm.nih.gov/16719566/",
-    "A review of verbal learning studies motivates spacing practice. The best gap depends on the learning goal. Tomorrow is a convenient prompt, not a proven schedule for these puzzles.",
+    "A review of verbal learning studies motivates spacing practice. The best gap depends on the learning goal. Three days is our starting interval. These experiments do not establish the best timing for our puzzles.",
   ],
   [
     "Useful explanations",
@@ -101,7 +101,7 @@ export const byCard = [
 export const fieldNote =
   "Original WitLap exercises, with selected scenarios adapted from One Try Before AI. The studies inform the design. They do not validate these questions, the timing or any individual score.";
 export function research() {
-  return `<div class="evidence"><div class="tag">Method 2.0 · 28 Dec 2026</div><h3>What the evidence supports</h3><p>${fieldNote}</p>
+  const markup = `<div class="evidence"><div class="tag">Method 2.1 · 29 Dec 2026</div><h3>What the evidence supports</h3><p>${fieldNote}</p>
  <h4>How we mark the five puzzles</h4><p>One point per correct answer. “First” is your first submitted answer. “Final” includes revisions. A reread is allowed and labelled. There is no speed bonus.</p>
  <p>When you start right and Pip is wrong, we count moves to Pip’s exact answer. When you start wrong and Pip is right, we count corrections. Other cases stay out of these counts. Zero opportunities means there was nothing to measure.</p>
  <h4>Where the questions come from</h4><p>Prices, tickets and rates have worked calculations [5, 6]. Reading uses a stated rule [3, 7]. The checks use logic, a counterexample or a calculation. Advice is scripted and always follows a first answer [1, 2]. Revisit a rule later [4].</p>
@@ -111,4 +111,17 @@ export function research() {
  <div class="caution"><b>What we cannot conclude</b><p>${limits} ${help} [11–14]</p></div>
  <h4>Read the original sources</h4><p>These links open the paper, abstract, framework or public guidance. WitLap has no clinical validation or endorsement from these authors.</p>
  ${sources.map(([title, credit, link, body], i) => `<details><summary>${i + 1}. ${title}</summary><p>${body}</p><a target="_blank" rel="noreferrer noopener" href="${link}">${credit} ↗</a></details>`).join("")}</div>`;
+  return markup.replace(/\[([0-9, –]+)\]/g, (_, group: string) => {
+    const ends = group.split("–").map(Number);
+    const nums =
+      ends.length === 2
+        ? Array.from({ length: ends[1] - ends[0] + 1 }, (_, i) => ends[0] + i)
+        : group.split(",").map(Number);
+    return nums
+      .map(
+        (n) =>
+          `<button class="refJump" data-act="reference" data-idx="${n - 1}" aria-label="Read source ${n}">[${n}]</button>`,
+      )
+      .join(" ");
+  });
 }

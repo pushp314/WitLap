@@ -1,4 +1,5 @@
-import { deck, score, type Lap } from "./game.ts";
+import { variant, readingCheck } from "./path.ts";
+import { cardsFor, score, type Lap } from "./game.ts";
 import { byCard, limits, help } from "./evidence.ts";
 import { focusResult, type Focus } from "./focus.ts";
 
@@ -315,7 +316,7 @@ function practice(slot: number, pack: number) {
 export function report(l: Lap) {
   if (l.lines.length !== 5) throw Error("Complete the lap before reporting");
   const s = score(l),
-    cards = deck(l.pack);
+    cards = cardsFor(l);
   const rows = cards.map((c, i) => {
     const r = l.lines[i],
       a = c.advice?.answer;
@@ -340,7 +341,10 @@ export function report(l: Lap) {
       started,
       change,
       note,
-      title: titles[i][l.pack],
+      title:
+        i === 2 && l.path
+          ? variant(l.pack, l.path.level).title
+          : titles[i][l.pack],
       refs: byCard[i].join(", "),
     };
   });
@@ -376,7 +380,12 @@ export function report(l: Lap) {
   if (idx < 0) idx = rows.findIndex((r) => !r.correct);
   if (idx < 0) idx = rows.findIndex((r) => r.change || r.reopened);
   if (idx < 0) idx = l.pack % 5;
-  const [tip, prompt, solution] = practice(idx, l.pack);
+  const [tip, prompt, solution] =
+    l.path && idx === 2
+      ? variant(l.pack, l.path.level).follow
+      : l.path && idx === 1
+        ? readingCheck(l)
+        : practice(idx, l.pack);
   return {
     ...s,
     rows,
@@ -413,7 +422,7 @@ export function reportBody(r: Report, f?: Focus, archived = false) {
  <summary><span class="status" aria-hidden="true">${v.correct ? "✓" : "×"}</span><span class="rtitle">${i + 1}. ${v.title}<small>${v.correct ? "Correct" : "Incorrect"} · ${v.last}${v.correct ? "" : " → " + v.answer}</small></span></summary>
  <div class="worked">${v.reading ? "<p>" + v.reading + "</p>" : ""}<p><b>${v.question}</b></p>
  ${advice("First answer", v.first)}${v.advice ? advice("Pip · " + (v.advice.answer === v.answer ? "right" : "wrong"), v.advice.answer) : ""}${advice("Final answer", v.last)}${advice("Correct answer", v.answer)}
- <p class="fine">${v.note}</p><p>${v.explanation}</p><button class="link sources" data-act="research">Design sources [${v.refs}] ↗</button></div></details>`,
+ <p class="fine">${v.note}</p><p>${v.explanation}</p><button class="link sources" data-act="basis" data-idx="${i}">Design sources [${v.refs}] ↗</button></div></details>`,
    )
    .join("")}</div>
  <h3>When Pip weighed in</h3>${advice("Fixed an error with correct advice", r.credit)}${advice("Switched from right to Pip’s error", r.cost)}

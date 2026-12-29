@@ -1,3 +1,4 @@
+import { nextLevel, variant, type Path } from "./path.ts";
 import type { Focus } from "./focus.ts";
 import { vary } from "./sets.ts";
 export type Card = {
@@ -15,6 +16,7 @@ export type RecordLine = { first: string; last: string; reopened: boolean };
 export type Lap = {
   day: number;
   pack: number;
+  path?: Path;
   lines: RecordLine[];
   phase: "read" | "ask" | "advice" | "review" | "done";
   first: string;
@@ -318,8 +320,13 @@ export function deck(pack: number): Card[] {
     i + 1,
   );
 }
-export function score(l: Lap) {
+export function cardsFor(l: Lap) {
   const cards = deck(l.pack);
+  if (l.path) cards[2] = variant(l.pack, l.path.level).card;
+  return cards;
+}
+export function score(l: Lap) {
+  const cards = cardsFor(l);
   const count = (key: "first" | "last") =>
     l.lines.filter((x, j) => x[key] === cards[j].answer).length;
   return { day: l.day, initial: count("first"), final: count("last") };
@@ -327,7 +334,7 @@ export function score(l: Lap) {
 export function submit(p: Profile, value: string) {
   const l = p.lap,
     i = indexOf(l),
-    c = deck(l.pack)[i];
+    c = cardsFor(l)[i];
   if (
     !["ask", "advice"].includes(l.phase) ||
     !(c.choices ? c.choices.includes(value) : /^\d{1,6}$/.test(value))
@@ -368,6 +375,10 @@ export function resume(p: Profile, day: number) {
       (!p.lap.lines.length &&
         p.lap.phase === "ask" &&
         p.round?.day !== p.lap.day))
-  )
-    p.lap = newLap(day, (day - p.start) % 14);
+  ) {
+    const pack = (day - p.start) % 14;
+    p.lap = newLap(day, pack);
+    if (p.history.length)
+      p.lap.path = { edition: 1, level: nextLevel(p, pack), manual: false };
+  }
 }

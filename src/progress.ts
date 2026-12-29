@@ -1,5 +1,6 @@
 import {
   deck,
+  cardsFor,
   newLap,
   newPlayer,
   resume,
@@ -64,7 +65,14 @@ function lap(x: Lap): Lap {
   ensure(
     day(x.day) && number(x.pack, 0, 13) && typeof x.reopened === "boolean",
   );
-  const cards = deck(x.pack);
+  ensure(
+    x.path === undefined ||
+      (x.path &&
+        x.path.edition === 1 &&
+        number(x.path.level, 1, 3) &&
+        typeof x.path.manual === "boolean"),
+  );
+  const cards = cardsFor(x);
   function answer(v: string, i: number) {
     const opts = cards[i]?.choices;
     return (
@@ -95,6 +103,15 @@ function lap(x: Lap): Lap {
   return {
     day: x.day,
     pack: x.pack,
+    ...(x.path
+      ? {
+          path: {
+            edition: 1 as const,
+            level: x.path.level,
+            manual: x.path.manual,
+          },
+        }
+      : {}),
     lines,
     phase,
     first: phase === "advice" ? x.first : "",
