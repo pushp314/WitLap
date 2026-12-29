@@ -2,7 +2,7 @@
 
 **Start with [the v4 guide](docs/V4.md).** This branch extends v3. The first lap and old reports retain their original keys. New laps personalise puzzle three by skill. The Library contains 19 source summaries, three WitLap notes and two forthcoming titles. Pip’s short voice cues are optional. Only user progress and score reports are exportable through the app.
 
-**Release boundary.** The guest build works without a server. The included database migration and per-page reader need staging verification. No manuscripts, prices for books, payment integration or live credentials ship here. Do not accept money against this build.
+**Release boundary.** The guest build works without a server. The staging Supabase database (`ngyqmqecdmkygsajvvia`, `4/4` migrations) and private `witlap-staging` Worker (`ddb21fce-cc4f-4ea6-8653-a3ea395b97f9`, Cloudflare Access protected) are initialized with automated security checks passing; interactive Google OAuth and two-account browser acceptance tests remain pending before V5 feature work. Production remains untouched at `v4.0.0-beta.2` (`d9fab2a` / `witlap` `3ade7d3c-bfb5-4ad0-9287-a1a5d88eb30d`). No manuscripts, prices for books, payment integration or live credentials ship here. Do not accept money against this build.
 
 A mobile-first PWA with 14 rotating daily sets, 25 extra exercises, a private Think First scratchpad, a three-day memory check, optional focus exercise, 30-lap history, on-device PDF and score image. Scripted advice, no live model, no ad trackers and no mandatory account.
 
@@ -81,12 +81,12 @@ R2 is deliberately absent. The core game stays small and offline. If the video c
 
 ## Optional local release tests
 
-Use a disposable copy of this folder after npm ci and npm run check. The following dev-only packages are outside the runtime lockfile. They provide an in-memory Postgres implementation and DOM emulator.
+`@electric-sql/pglite@0.6.4` is pinned in `devDependencies` (reproducible via `npm ci`) for the in-memory Postgres database regression suite (`tools/database.mjs`). `jsdom@31.3.0` remains outside the runtime lockfile for optional DOM emulation.
 
 ```sh
-node tools/preview.mjs
-npm install --no-save --package-lock=false @electric-sql/pglite@0.6.4 jsdom@31.3.0
 node tools/database.mjs
+node tools/preview.mjs
+npm install --no-save --package-lock=false jsdom@31.3.0
 node tools/check-ui.cjs
 ```
 

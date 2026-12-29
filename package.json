@@ -19,6 +19,7 @@
     "deploy:production": "npm run build:production && node tools/env-guard.mjs --verify-deploy production && wrangler deploy --env production"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
     "@fontsource-variable/dm-sans": "^6.0.0",
     "@fontsource-variable/plus-jakarta-sans": "^6.0.1",
     "@types/node": "^24.19.5",

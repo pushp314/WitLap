@@ -15,6 +15,7 @@ try {
     "20261229170957_beta",
     "20261229171008_progress",
     "20261229171016_reader",
+    "20261229231657_rls_auto_enable_hardening",
   ])
     await pg.exec(readFileSync("supabase/migrations/" + n + ".sql", "utf8"));
   const run = (q) => pg.query(q).then((r) => r.rows);
@@ -135,6 +136,29 @@ try {
   assert.deepEqual(await read(), { body: "Page one", total: 2 });
   console.log(
     "PASS: reader roles, ownership, cross-account access, page bounds, pending, capture, unpublish, refund and revocation",
+  );
+  // Verify rls_auto_enable hardening revokes PUBLIC/anon/authenticated while preserving service_role and is idempotent.
+  await pg.exec(`reset role;
+    create function public.rls_auto_enable() returns event_trigger
+      language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+      begin null; end; $$;
+    grant execute on function public.rls_auto_enable() to public, anon, authenticated, service_role;`);
+  const hardenSql = readFileSync(
+    "supabase/migrations/20261229231657_rls_auto_enable_hardening.sql",
+    "utf8",
+  );
+  await pg.exec(hardenSql);
+  await pg.exec(hardenSql);
+  const [{ anon_exec, auth_exec, svc_exec }] = await run(`
+    select
+      has_function_privilege('anon', 'public.rls_auto_enable()', 'EXECUTE') as anon_exec,
+      has_function_privilege('authenticated', 'public.rls_auto_enable()', 'EXECUTE') as auth_exec,
+      has_function_privilege('service_role', 'public.rls_auto_enable()', 'EXECUTE') as svc_exec`);
+  assert.equal(anon_exec, false);
+  assert.equal(auth_exec, false);
+  assert.equal(svc_exec, true);
+  console.log(
+    "PASS: rls_auto_enable hardening revokes PUBLIC/anon/authenticated, preserves service_role, and is idempotent",
   );
 } finally {
   await pg.close();
