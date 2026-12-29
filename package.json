@@ -7,14 +7,16 @@
     "node": ">=22.16.0"
   },
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "test": "node --experimental-strip-types --test tests/*.test.mjs",
-    "build": "tsc --noEmit && vite build && node tools/cache.mjs",
+    "dev": "vite --mode staging --host 127.0.0.1",
+    "test": "node tools/env-guard.mjs --verify-test-env && node --experimental-strip-types --test tests/*.test.mjs",
+    "build": "tsc --noEmit && vite build --mode test && node tools/cache.mjs dist",
+    "build:staging": "tsc --noEmit && node tools/env-guard.mjs --verify-env staging && vite build --mode staging && node tools/cache.mjs dist-staging",
+    "build:production": "tsc --noEmit && node tools/env-guard.mjs --verify-env production && vite build --mode production && node tools/cache.mjs dist-production",
     "preview": "vite preview --host 127.0.0.1",
-    "preview:worker": "npm run build && wrangler dev --env staging",
+    "preview:worker": "npm run build:staging && wrangler dev --env staging",
     "check": "npm test && npm run build",
-    "deploy:staging": "VITE_PUBLIC_SITE_URL=https://witlap-staging.pusprajsharma314.workers.dev WITLAP_ENV=staging npm run check && wrangler deploy --env staging",
-    "deploy:production": "VITE_PUBLIC_SITE_URL=https://witlap.pusprajsharma314.workers.dev npm run check && wrangler deploy --env production"
+    "deploy:staging": "npm run build:staging && node tools/env-guard.mjs --verify-deploy staging && wrangler deploy --env staging",
+    "deploy:production": "npm run build:production && node tools/env-guard.mjs --verify-deploy production && wrangler deploy --env production"
   },
   "devDependencies": {
     "@fontsource-variable/dm-sans": "^6.0.0",

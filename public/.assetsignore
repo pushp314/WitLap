@@ -4,6 +4,7 @@ wrangler.toml
 worker
 .env
 .env.*
+.witlap-build.json
 .dev.vars
 .dev.vars.*
 *.map

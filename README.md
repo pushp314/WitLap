@@ -14,11 +14,16 @@ Try the first puzzle or choose Progress and See a sample week. Try a delayed sel
 
 ## Develop
 
-Use Node 22.16+ (tested with Node 24) and npm. Keep the lockfile. From the extracted project root, run
+Use Node 22.16+ (tested with Node 24) and npm. Keep the lockfile. Keep shared settings only (`VITE_SUPPORT_EMAIL`, `VITE_SIGNUP_URL`, `VITE_TURNSTILE_SITE_KEY`) in `.env.local`; put environment-specific URLs and publishable keys in `.env.staging.local` (`ngyqmqecdmkygsajvvia`) and `.env.production.local` (`npkqqghuqrfftumsvbkg`, stable `main` workspace only).
 
 ```sh
 npm ci
-npm run dev
+npm run dev              # Staging mode on http://127.0.0.1:5179 (never falls back to production)
+npm run check            # Test-mode unit tests (blocks prod ref) + guest build to dist/
+npm run build:staging    # Verified staging build to dist-staging/ (noindex + staging CSP)
+npm run deploy:staging   # Verify dist-staging/ stamp/CSP/assets, then deploy witlap-staging
+npm run build:production # Verified production build to dist-production/ (prod CSP, no noindex)
+npm run deploy:production # Branch guard (main / v4/launch-candidate) + verify + deploy witlap
 ```
 
 Before sharing, run
@@ -29,9 +34,9 @@ node tools/preview.mjs
 npm run preview
 ```
 
-The last command serves the production build locally. The service worker is registered only in production on HTTP(S). Use localhost or HTTPS for installation and offline tests. Open the generated WitLap_Preview.html directly for a portable demo. This version embeds the fonts, illustrations and logic. Installation requires hosting. File URL storage depends on the browser.
+The last command serves the guest `dist/` build locally. The service worker is registered only in production on HTTP(S). Use localhost or HTTPS for installation and offline tests. Open the generated WitLap_Preview.html directly for a portable demo. This version embeds the fonts, illustrations and logic. Installation requires hosting. File URL storage depends on the browser.
 
-**Official hosting (v4+):** Cloudflare Workers Static Assets (`wrangler.jsonc`, `worker/index.ts`, pinned `wrangler` CLI). See [docs/V4.md](docs/V4.md) for staging (`witlap-staging`), production (`witlap`), rollback, GitHub-based builds, and custom domain (`playwithlap.tech`) instructions. Keep Hostinger/VPS notes below only if self-hosting a static `dist/` build elsewhere.
+**Workspaces & hosting (v4+ / v5):** Cloudflare Workers Static Assets (`wrangler.jsonc`, `worker/index.ts`, pinned `wrangler` CLI) with `tools/env-guard.mjs` build/deploy safeguards. Keep `/Users/pushp/Desktop/WitLap` on `main` (production baseline) and develop v5 in `/Users/pushp/Desktop/WitLap-V5` (`develop/v5`, staging-only env files). See [docs/Release-Runbook.md](docs/Release-Runbook.md) and [docs/V4.md](docs/V4.md) for branch workflow, hotfix sync, staging DB setup, rollback, and custom domain (`playwithlap.tech`) instructions. Keep Hostinger/VPS notes below only if self-hosting a static `dist/` build elsewhere.
 
 ## Publish to playwithlap.tech
 
