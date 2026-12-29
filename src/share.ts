@@ -1,6 +1,7 @@
 // A spoiler-free local graphic. No raw answers, user text or identity.
 import { report, dateLabel } from "./report.ts";
 import { type Lap } from "./game.ts";
+import { publicSiteHost } from "./config.ts";
 export async function scoreCard(lap: Lap, sample = false) {
   const data = report(lap);
   const c = document.createElement("canvas");
@@ -33,10 +34,11 @@ export async function scoreCard(lap: Lap, sample = false) {
     n: number,
     color = ink,
     bold = 700,
+    maxWidth?: number,
   ) {
     g!.fillStyle = color;
     g!.font = bold + " " + n + "px DM, sans-serif";
-    g!.fillText(t, x, y);
+    g!.fillText(t, x, y, maxWidth);
   }
   box(0, 0, 1080, 1350, 0, "#faf9f6");
   line("WitLap", 78, 122, 66, ink, 850);
@@ -72,11 +74,13 @@ export async function scoreCard(lap: Lap, sample = false) {
     }
   line("Would you trust Pip?", 75, 1190, 76, ink, 820);
   line(
-    sample ? "Fictional responses" : "playwithlap.tech",
+    sample ? "Fictional responses" : publicSiteHost,
     80,
     1268,
     42,
     burnt,
+    700,
+    920,
   );
   return c.toDataURL("image/png");
 }

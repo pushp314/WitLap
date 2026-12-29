@@ -13,8 +13,8 @@
     "preview": "vite preview --host 127.0.0.1",
     "preview:worker": "npm run build && wrangler dev --env staging",
     "check": "npm test && npm run build",
-    "deploy:staging": "npm run check && wrangler deploy --env staging",
-    "deploy:production": "npm run check && wrangler deploy --env production"
+    "deploy:staging": "VITE_PUBLIC_SITE_URL=https://witlap-staging.pusprajsharma314.workers.dev WITLAP_ENV=staging npm run check && wrangler deploy --env staging",
+    "deploy:production": "VITE_PUBLIC_SITE_URL=https://witlap.pusprajsharma314.workers.dev npm run check && wrangler deploy --env production"
   },
   "devDependencies": {
     "@fontsource-variable/dm-sans": "^6.0.0",

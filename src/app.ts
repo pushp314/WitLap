@@ -1,4 +1,5 @@
 import "./main.css";
+import { shareURL } from "./config.ts";
 import { scoreCard } from "./share.ts";
 import "./report.css";
 import "./studio.css";
@@ -123,7 +124,6 @@ document
   .querySelectorAll<HTMLElement>("[data-icon]")
   .forEach((i) => (i.outerHTML = ic(i.dataset.icon!)));
 const storageKey = "witlap:lap:1";
-const shareURL = "https://playwithlap.tech/";
 const rawEmail = import.meta.env.VITE_SUPPORT_EMAIL || "";
 const email = /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(rawEmail)
   ? rawEmail
