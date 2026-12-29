@@ -100,24 +100,160 @@ function memStorage() {
   };
 }
 
-test("PKCE storage keeps verifiers in temporary storage and tokens in memory only", () => {
+test("PKCE storage keeps verifiers per-tab and persists session in sessionStorageArea with memory fallback", () => {
   const temp = memStorage();
-  const s = createAuthStorage(temp);
+  const persist = memStorage();
+  const s = createAuthStorage(temp, persist);
   s.setItem(`${AUTH_STORAGE_KEY}-code-verifier`, "pkce-temp");
   s.setItem(`${AUTH_STORAGE_KEY}-flow-abc123-code-verifier`, "pkce-slot");
-  s.setItem(AUTH_STORAGE_KEY, JSON.stringify({ access_token: "secret-jwt" }));
+  s.setItem(AUTH_STORAGE_KEY, JSON.stringify({ access_token: "persist-jwt" }));
   assert.equal(temp.getItem(`${AUTH_STORAGE_KEY}-code-verifier`), "pkce-temp");
   assert.equal(
     temp.getItem(`${AUTH_STORAGE_KEY}-flow-abc123-code-verifier`),
     "pkce-slot",
   );
   assert.equal(temp.getItem(AUTH_STORAGE_KEY), null);
+  assert.equal(persist.getItem(`${AUTH_STORAGE_KEY}-code-verifier`), null);
+  assert.ok(persist.getItem(AUTH_STORAGE_KEY).includes("persist-jwt"));
   assert.ok(s.hasVerifier(AUTH_STORAGE_KEY, "abc123"));
-  assert.ok(s.getItem(AUTH_STORAGE_KEY).includes("secret-jwt"));
   s.clearVerifiers(AUTH_STORAGE_KEY);
   assert.equal(Object.keys(temp._dump()).length, 0);
+  // Session stays persisted across verifier cleanup
+  assert.ok(s.getItem(AUTH_STORAGE_KEY).includes("persist-jwt"));
+  // Explicit logout clears session from both memory and persistent storage
+  s.clearSession(AUTH_STORAGE_KEY);
   s.clearMemory();
+  assert.equal(persist.getItem(AUTH_STORAGE_KEY), null);
   assert.equal(s.getItem(AUTH_STORAGE_KEY), null);
+});
+
+test("Session restores on reload, refreshes expired tokens once, preserves session offline, and handles 403", async () => {
+  const temp = memStorage();
+  const persist = memStorage();
+  const storage = createAuthStorage(temp, persist);
+  const nowMs = 1_700_000_000_000;
+  let refreshCalls = 0;
+  let refreshOutcome = {
+    data: {
+      session: {
+        access_token: "fresh-jwt",
+        refresh_token: "fresh-r",
+        expires_at: Math.floor(nowMs / 1000) + 3600,
+        user: { id: "u-1", email: "player@example.invalid" },
+      },
+    },
+    error: null,
+  };
+  let apiCalls = 0;
+  let apiStatus = 200;
+  const authClient = {
+    async signInWithOAuth() {
+      return { data: null, error: null };
+    },
+    async exchangeCodeForSession() {
+      return { data: null, error: null };
+    },
+    async getSession() {
+      return {
+        data: {
+          session: {
+            access_token: "expiring-jwt",
+            refresh_token: "old-r",
+            expires_at: Math.floor(nowMs / 1000) + 10, // inside 60s refresh window
+            user: { id: "u-1", email: "player@example.invalid" },
+          },
+        },
+        error: null,
+      };
+    },
+    async refreshSession() {
+      refreshCalls++;
+      return refreshOutcome;
+    },
+    async signOut() {},
+  };
+  const api = backupApi(
+    "https://demo.supabase.co",
+    "sb_publishable_example",
+    async (_u, init) => {
+      apiCalls++;
+      if (apiStatus === 401 && apiCalls === 1)
+        return new Response(null, { status: 401 });
+      if (apiStatus === 403) return new Response(null, { status: 403 });
+      assert.equal(init.headers.Authorization, "Bearer fresh-jwt");
+      return Response.json([]);
+    },
+    {
+      storage,
+      pendingStorage: memStorage(),
+      authClient,
+      navigate: () => {},
+      replaceUrl: () => {},
+      now: () => nowMs,
+      listenStorage: false,
+    },
+  );
+  assert.equal(api.ready, false);
+  const init = await api.initializeAuth("https://playwithlap.tech/");
+  assert.equal(init.status, "restored");
+  assert.equal(api.ready, true);
+  assert.equal(api.signedIn, true);
+  assert.equal(refreshCalls, 1);
+  assert.equal(await api.get(), undefined);
+
+  // 401 triggers single refresh retry and succeeds
+  apiCalls = 0;
+  apiStatus = 401;
+  refreshCalls = 0;
+  assert.equal(await api.get(), undefined);
+  assert.equal(refreshCalls, 1);
+  assert.equal(apiCalls, 2);
+
+  // 403 does NOT trigger refresh or wipe session
+  apiStatus = 403;
+  refreshCalls = 0;
+  await assert.rejects(api.get(), /Access denied/);
+  assert.equal(refreshCalls, 0);
+  assert.equal(api.signedIn, true);
+
+  // Retryable offline error during refresh preserves session
+  refreshOutcome = {
+    data: null,
+    error: { name: "AuthRetryableFetchError", message: "Failed to fetch" },
+  };
+  apiStatus = 401;
+  apiCalls = 0;
+  await assert.rejects(api.get(), /sign in again|Access denied/);
+  assert.equal(api.signedIn, false);
+  // Test direct restoreSession offline preservation:
+  const offlineStorage = createAuthStorage(memStorage(), memStorage());
+  const offlineApi = backupApi(
+    "https://demo.supabase.co",
+    "sb_publishable_example",
+    async () => Response.json([]),
+    {
+      storage: offlineStorage,
+      pendingStorage: memStorage(),
+      authClient: {
+        ...authClient,
+        async refreshSession() {
+          return {
+            data: null,
+            error: {
+              name: "AuthRetryableFetchError",
+              message: "Failed to fetch",
+            },
+          };
+        },
+      },
+      navigate: () => {},
+      replaceUrl: () => {},
+      now: () => nowMs,
+      listenStorage: false,
+    },
+  );
+  assert.equal(await offlineApi.restoreSession(), true);
+  assert.equal(offlineApi.signedIn, true);
 });
 
 test("Google OAuth PKCE flow, callbacks, cancellation, errors and cloud APIs", async () => {

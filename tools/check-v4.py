@@ -107,11 +107,13 @@ def reader(p,url):
     tap(p,'#googleAuth .googleBtn')
     expect(p.locator('#dialogTitle')).to_have_text('Signed in')
     assert p.url==url+'#books', p.url
-    # Tokens must never persist in localStorage or sessionStorage; verifier cleared
-    assert not p.evaluate("JSON.stringify(localStorage).includes('synthetic')")
+    # PKCE verifier & tokens must never remain in sessionStorage; session persists in localStorage
     assert not p.evaluate("JSON.stringify(sessionStorage).includes('synthetic')")
     assert not p.evaluate("Object.keys(sessionStorage).some(k => k.endsWith('-code-verifier'))")
-    tap(p,'#sheet [data-act=close]')
+    assert p.evaluate("!!localStorage.getItem('witlap-auth')")
+    # Session must survive a normal page reload
+    p.reload()
+    tap(p,'#sheet [data-act=close]') if p.locator('#sheet [data-act=close]').count() else None
     tap(p,'[data-act=book]')
     expect(p.locator('.prose')).to_have_text('Sample <img src=x> 1')
     expect(p.locator('.prose img')).to_have_count(0)
@@ -125,7 +127,7 @@ def reader(p,url):
     tap(p,'[data-act=book]')
     expect(p.locator('#sheet')).to_contain_text('No active purchase')
     assert [r['page_no'] for r in requests]==[1,2,1]
-    print('PASS Google OAuth PKCE callback, no OTP UI, memory-only session, single-page RPC, escaped text, clearing and denied re-entry')
+    print('PASS Google OAuth PKCE callback, persistent session across reload, verifier cleared, single-page RPC, escaped text, clearing and denied re-entry')
 
 with sync_playwright() as pw,TemporaryDirectory() as tmp:
     b=pw.chromium.launch(executable_path=sys.argv[1],args=['--disable-gpu'])

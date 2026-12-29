@@ -38,10 +38,19 @@ export function accounts(
     rev: string | undefined,
     plus = false,
     intent = false,
-    oauthIntent: OAuthIntent = "account";
+    oauthIntent: OAuthIntent = "account",
+    waitingForAuth: (() => void) | undefined;
 
   const local = `<div class="compact"><h3>On this device</h3><p>Keep a private copy of your answers and progress. Your writing is never included.</p><div class="fileline">${action("export", "Export file")}${action("import", "Import file")}<input id="pickFile" type="file" accept=".json,application/json" hidden></div></div>`;
   const show = (title: string, b: string) => panel(title, b, "account");
+
+  const checkingSession = (then: () => void) => {
+    waitingForAuth = then;
+    show(
+      "Checking session…",
+      '<p id="authPending" role="status">Restoring your account…</p>',
+    );
+  };
 
   const signInForm = () => {
     const purpose =
@@ -55,7 +64,7 @@ export function accounts(
       `<div class="authHero"><img src="/pip.webp" class="authPip" width="60" height="60" alt=""><p>${purpose}</p></div>
 <form id="googleAuth"><label class="agree"><input id="ageCheck" required type="checkbox">I’m 18 or older. Use my Google account for WitLap.</label><button type="submit" class="googleBtn">${googleIcon}<span>Continue with Google</span></button></form>
 ${action("close", "Continue as guest", 0, "link")}
-<p class="fine">Google and Supabase handle sign-in. Your session stays in memory and ends on refresh. Your local progress stays on this device.</p>`,
+<p class="fine">Google and Supabase handle sign-in. Your session stays signed in on this browser until you sign out or it expires. Your local progress stays on this device.</p>`,
     );
   };
 
@@ -98,6 +107,10 @@ ${action("close", "Continue as guest", 0, "link")}
   function dashboard() {
     cache = undefined;
     rev = undefined;
+    if (api.enabled && !api.ready) {
+      checkingSession(dashboard);
+      return;
+    }
     if (!api.enabled || !api.signedIn) {
       show(
         "Save or restore",
@@ -167,7 +180,12 @@ ${action("close", "Continue as guest", 0, "link")}
       case "interest":
         intent = true;
         oauthIntent = "interest";
-        if (api.signedIn) dashboard();
+        if (api.enabled && !api.ready) {
+          checkingSession(() => {
+            if (api.signedIn) dashboard();
+            else signInForm();
+          });
+        } else if (api.signedIn) dashboard();
         else if (api.enabled) signInForm();
         else
           show(
@@ -180,7 +198,12 @@ ${action("close", "Continue as guest", 0, "link")}
         break;
       case "signinBooks":
         oauthIntent = "books";
-        signInForm();
+        if (api.enabled && !api.ready) {
+          checkingSession(() => {
+            if (api.signedIn) onSignedInBooks?.();
+            else signInForm();
+          });
+        } else signInForm();
         break;
       case "logout":
         void busy(async (current) => {
@@ -248,8 +271,16 @@ ${action("close", "Continue as guest", 0, "link")}
 
   async function resumeOAuth() {
     if (!api.enabled) return;
-    const outcome = await api.handleOAuthCallback();
-    if (outcome.status === "none") return;
+    const outcome = await api.initializeAuth();
+    if (outcome.status === "restored" || outcome.status === "none") {
+      if (waitingForAuth && sheet.querySelector("#authPending")?.isConnected) {
+        const next = waitingForAuth;
+        waitingForAuth = undefined;
+        next();
+      } else waitingForAuth = undefined;
+      return;
+    }
+    waitingForAuth = undefined;
     oauthIntent = outcome.intent;
     if (outcome.status === "signed_in") {
       intent = outcome.intent === "interest";

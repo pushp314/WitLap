@@ -8,19 +8,23 @@ export type OAuthCallbackResult =
   | { status: "signed_in"; intent: OAuthIntent }
   | { status: "cancelled"; intent: OAuthIntent; message: string }
   | { status: "error"; intent: OAuthIntent; message: string };
+export type AuthInitResult = OAuthCallbackResult | { status: "restored" };
 
 export class SyncError extends Error {}
 
 export const AUTH_STORAGE_KEY = "witlap-auth";
 const PENDING_KEY = "witlap:oauth:pending";
 const PENDING_TTL_MS = 10 * 60 * 1000;
+const REFRESH_BUFFER_MS = 60 * 1000;
 const VALID_INTENTS: readonly OAuthIntent[] = ["account", "interest", "books"];
 
 type PendingFlow = { intent: OAuthIntent; ageConfirmed: true; startedAt: number };
 type SimpleStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-type MinimalSession = {
+export type MinimalSession = {
   access_token?: string;
+  refresh_token?: string;
+  expires_at?: number;
   user?: { id?: string; email?: string | null } | null;
 } | null;
 
@@ -37,22 +41,37 @@ export type OAuthClient = {
     authCode: string,
     options?: { flowId?: string },
   ) => Promise<{ data: { session?: MinimalSession } | null; error: unknown }>;
-  signOut: (options?: { scope?: "local" | "global" | "others" }) => Promise<unknown>;
+  getSession?: () => Promise<{
+    data: { session?: MinimalSession } | null;
+    error: unknown;
+  }>;
+  refreshSession?: () => Promise<{
+    data: { session?: MinimalSession } | null;
+    error: unknown;
+  }>;
+  signOut: (options?: {
+    scope?: "local" | "global" | "others";
+  }) => Promise<unknown>;
   onAuthStateChange?: (
     callback: (event: string, session: MinimalSession) => void,
   ) => unknown;
 };
 
 /**
- * Privacy-preserving storage adapter for @supabase/supabase-js PKCE auth:
- * - Only temporary PKCE verifier keys (`*-code-verifier`) touch sessionStorage
- *   so they survive the same-tab redirect to Google and back.
- * - All session/token keys live exclusively in JS memory (never localStorage,
- *   sessionStorage, or cookies).
+ * Storage adapter for @supabase/supabase-js PKCE auth:
+ * - Temporary PKCE verifier keys (`*-code-verifier`) stay in sessionStorage
+ *   (per-tab, deleted immediately after callback/cancel/error/logout).
+ * - Session keys (`witlap-auth`) persist in localStorage so authenticated
+ *   sessions survive normal reloads, new tabs, and browser restarts, with a
+ *   safe in-memory fallback when browser storage is unavailable.
  */
 export function createAuthStorage(
   tempStorage: SimpleStorage | undefined =
     typeof sessionStorage !== "undefined" ? sessionStorage : undefined,
+  sessionStorageArea: SimpleStorage | undefined =
+    typeof window !== "undefined" && typeof localStorage !== "undefined"
+      ? localStorage
+      : undefined,
 ) {
   const memory = new Map<string, string>();
   const trackedVerifierKeys = new Set<string>();
@@ -61,6 +80,7 @@ export function createAuthStorage(
   const adapter: SupportedStorage & {
     hasVerifier: (storageKey: string, flowId?: string) => boolean;
     clearVerifiers: (storageKey: string) => void;
+    clearSession: (storageKey: string) => void;
     clearMemory: () => void;
   } = {
     getItem(key: string) {
@@ -69,6 +89,14 @@ export function createAuthStorage(
           return tempStorage?.getItem(key) ?? null;
         } catch {
           return null;
+        }
+      }
+      if (sessionStorageArea) {
+        try {
+          const val = sessionStorageArea.getItem(key);
+          if (val !== null) return val;
+        } catch {
+          /* fall back to memory */
         }
       }
       return memory.get(key) ?? null;
@@ -84,6 +112,13 @@ export function createAuthStorage(
         return;
       }
       memory.set(key, value);
+      if (sessionStorageArea) {
+        try {
+          sessionStorageArea.setItem(key, value);
+        } catch {
+          /* keep in memory if storage is blocked or full */
+        }
+      }
     },
     removeItem(key: string) {
       if (isVerifierKey(key)) {
@@ -96,11 +131,21 @@ export function createAuthStorage(
         return;
       }
       memory.delete(key);
+      if (sessionStorageArea) {
+        try {
+          sessionStorageArea.removeItem(key);
+        } catch {
+          /* ignore storage restrictions */
+        }
+      }
     },
     hasVerifier(storageKey: string, flowId?: string) {
       try {
         if (!tempStorage) return false;
-        if (flowId && tempStorage.getItem(`${storageKey}-flow-${flowId}-code-verifier`)) {
+        if (
+          flowId &&
+          tempStorage.getItem(`${storageKey}-flow-${flowId}-code-verifier`)
+        ) {
           return true;
         }
         return !!tempStorage.getItem(`${storageKey}-code-verifier`);
@@ -124,7 +169,8 @@ export function createAuthStorage(
           const stale: string[] = [];
           for (let i = 0; i < full.length; i++) {
             const k = full.key(i);
-            if (k && k.startsWith(storageKey) && isVerifierKey(k)) stale.push(k);
+            if (k && k.startsWith(storageKey) && isVerifierKey(k))
+              stale.push(k);
           }
           for (const k of stale) full.removeItem(k);
         } else {
@@ -133,6 +179,16 @@ export function createAuthStorage(
         }
       } catch {
         /* ignore */
+      }
+    },
+    clearSession(storageKey: string) {
+      memory.delete(storageKey);
+      if (sessionStorageArea) {
+        try {
+          sessionStorageArea.removeItem(storageKey);
+        } catch {
+          /* ignore */
+        }
       }
     },
     clearMemory() {
@@ -158,7 +214,10 @@ function safeOrigin(raw: string): string | null {
   }
 }
 
-function readPending(storage: SimpleStorage | undefined, now: number): PendingFlow | null {
+function readPending(
+  storage: SimpleStorage | undefined,
+  now: number,
+): PendingFlow | null {
   try {
     const raw = storage?.getItem(PENDING_KEY);
     if (!raw) return null;
@@ -209,6 +268,20 @@ function safeFlowId(raw: string | null): string | undefined {
   return /^[a-zA-Z0-9_-]{1,64}$/.test(raw) ? raw : undefined;
 }
 
+function isRetryableAuthError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; status?: number; message?: string };
+  if (e.name === "AuthRetryableFetchError") return true;
+  if (typeof e.status === "number" && (e.status === 0 || e.status >= 500))
+    return true;
+  return /failed to fetch|network|timeout/i.test(e.message || "");
+}
+
+function isExpiredOrExpiring(session: MinimalSession, nowMs: number): boolean {
+  if (!session?.expires_at) return false;
+  return nowMs >= session.expires_at * 1000 - REFRESH_BUFFER_MS;
+}
+
 export type BackupApiOptions = {
   storage?: ReturnType<typeof createAuthStorage>;
   pendingStorage?: SimpleStorage;
@@ -216,6 +289,7 @@ export type BackupApiOptions = {
   navigate?: (target: string) => void;
   replaceUrl?: (cleanUrl: string) => void;
   now?: () => number;
+  listenStorage?: boolean;
 };
 
 export function backupApi(
@@ -261,7 +335,7 @@ export function backupApi(
           auth: {
             flowType: "pkce",
             persistSession: true,
-            autoRefreshToken: false,
+            autoRefreshToken: true,
             detectSessionInUrl: false,
             storageKey: AUTH_STORAGE_KEY,
             storage,
@@ -275,54 +349,167 @@ export function backupApi(
 
   let jwt = "",
     address = "",
-    userId = "";
+    userId = "",
+    expiresAt: number | undefined,
+    ready = !enabled,
+    initPromise: Promise<AuthInitResult> | undefined,
+    refreshPromise: Promise<boolean> | undefined;
+
+  const listeners = new Set<() => void>();
+  function emit() {
+    for (const fn of listeners) {
+      try {
+        fn();
+      } catch {
+        /* ignore subscriber error */
+      }
+    }
+  }
 
   function applySession(session: MinimalSession) {
     if (session?.access_token) {
       jwt = session.access_token;
       address = session.user?.email || "";
       userId = session.user?.id || "";
+      expiresAt =
+        typeof session.expires_at === "number" ? session.expires_at : undefined;
     } else {
       jwt = "";
       address = "";
       userId = "";
+      expiresAt = undefined;
     }
   }
 
   function clearLocalAuth() {
     applySession(null);
+    storage.clearSession(AUTH_STORAGE_KEY);
     storage.clearMemory();
     storage.clearVerifiers(AUTH_STORAGE_KEY);
     clearPending(pendingStorage);
   }
 
-  authClient?.onAuthStateChange?.((event, session) => {
-    if (event === "SIGNED_OUT" || !session?.access_token) {
+  function syncFromStorage() {
+    try {
+      const raw = storage.getItem(AUTH_STORAGE_KEY);
+      if (typeof raw !== "string" || !raw) {
+        applySession(null);
+        emit();
+        return;
+      }
+      const parsed = JSON.parse(raw) as MinimalSession;
+      if (parsed?.access_token) applySession(parsed);
+      else applySession(null);
+      emit();
+    } catch {
       applySession(null);
-      storage.clearMemory();
+      emit();
+    }
+  }
+
+  authClient?.onAuthStateChange?.((event, session) => {
+    if (event === "SIGNED_OUT") {
+      applySession(null);
+      emit();
       return;
     }
-    applySession(session);
+    if (event === "INITIAL_SESSION" && !session?.access_token) {
+      // Do not clobber an in-flight OAuth callback exchange.
+      return;
+    }
+    if (session?.access_token) {
+      applySession(session);
+      emit();
+    }
   });
 
-  async function call(path: string, method: string, body?: object) {
+  if (
+    options.listenStorage !== false &&
+    typeof window !== "undefined" &&
+    typeof window.addEventListener === "function"
+  ) {
+    window.addEventListener("storage", (e) => {
+      if (e.key === AUTH_STORAGE_KEY || e.key === null) {
+        syncFromStorage();
+      }
+    });
+  }
+
+  async function tryRefreshSession(): Promise<boolean> {
+    if (!authClient?.refreshSession) return false;
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = (async () => {
+      try {
+        const res = await authClient.refreshSession!();
+        const session = res?.data?.session;
+        if (session?.access_token) {
+          applySession(session);
+          emit();
+          return true;
+        }
+        if (res?.error && isRetryableAuthError(res.error)) {
+          return false;
+        }
+        clearLocalAuth();
+        emit();
+        return false;
+      } catch (err) {
+        if (isRetryableAuthError(err)) return false;
+        clearLocalAuth();
+        emit();
+        return false;
+      } finally {
+        refreshPromise = undefined;
+      }
+    })();
+    return refreshPromise;
+  }
+
+  async function call(
+    path: string,
+    method: string,
+    body?: object,
+    retried = false,
+  ): Promise<any> {
     if (!enabled || !jwt)
       throw new SyncError("Sign in with Google to manage your backup.");
+    // Proactively refresh an expired/soon-expiring access token before calling API.
+    if (
+      !retried &&
+      expiresAt !== undefined &&
+      now() >= expiresAt * 1000 - REFRESH_BUFFER_MS
+    ) {
+      await tryRefreshSession();
+      if (!jwt) throw new SyncError("Please sign in again.");
+    }
     const response = await safeFetch(url + path, {
       method,
       headers: {
         apikey: key,
         Authorization: "Bearer " + jwt,
         "Content-Type": "application/json",
-        ...(path.startsWith("/rest") ? { Prefer: "return=representation" } : {}),
+        ...(path.startsWith("/rest")
+          ? { Prefer: "return=representation" }
+          : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(18000),
     });
+    if (response.status === 401 && !retried) {
+      const refreshed = await tryRefreshSession();
+      if (refreshed && jwt) return call(path, method, body, true);
+    }
     if (response.status === 401 || response.status === 403) {
-      clearLocalAuth();
-      void authClient?.signOut({ scope: "local" }).catch(() => {});
-      throw new SyncError("Please sign in again.");
+      if (response.status === 401) {
+        clearLocalAuth();
+        void authClient?.signOut({ scope: "local" }).catch(() => {});
+        emit();
+      }
+      throw new SyncError(
+        response.status === 401
+          ? "Please sign in again."
+          : "Access denied for this request.",
+      );
     }
     if (response.status === 429)
       throw new SyncError(
@@ -354,8 +541,131 @@ export function backupApi(
     return rows[0];
   }
 
+  async function handleOAuthCallbackImpl(
+    currentHref: string = typeof location !== "undefined" ? location.href : "",
+  ): Promise<OAuthCallbackResult> {
+    if (!enabled || !authClient || !currentHref) return { status: "none" };
+    let parsed: URL;
+    try {
+      parsed = new URL(currentHref);
+    } catch {
+      return { status: "none" };
+    }
+    if (!hasAuthParams(parsed)) return { status: "none" };
+
+    const pending = readPending(pendingStorage, now());
+    const intent: OAuthIntent = pending?.intent ?? "account";
+    clearPending(pendingStorage);
+
+    const cleanHash =
+      intent === "books" ? "#books" : intent === "interest" ? "#plans" : "";
+    replaceUrl(parsed.pathname + cleanHash);
+
+    const hash = parsed.hash.startsWith("#")
+      ? parsed.hash.slice(1)
+      : parsed.hash;
+    const hashParams = new URLSearchParams(hash.includes("=") ? hash : "");
+    if (
+      hashParams.has("access_token") ||
+      hashParams.has("refresh_token") ||
+      parsed.searchParams.has("access_token") ||
+      parsed.searchParams.has("refresh_token")
+    ) {
+      storage.clearVerifiers(AUTH_STORAGE_KEY);
+      return {
+        status: "error",
+        intent,
+        message: "Sign-in response could not be verified. Please try again.",
+      };
+    }
+
+    const errorParam =
+      parsed.searchParams.get("error") ||
+      parsed.searchParams.get("error_code") ||
+      hashParams.get("error") ||
+      hashParams.get("error_code");
+    if (errorParam) {
+      storage.clearVerifiers(AUTH_STORAGE_KEY);
+      if (errorParam === "access_denied") {
+        return {
+          status: "cancelled",
+          intent,
+          message:
+            "Google sign-in was cancelled. Your local progress is unchanged.",
+        };
+      }
+      return {
+        status: "error",
+        intent,
+        message: "Couldn’t complete Google sign-in. Please try again.",
+      };
+    }
+
+    const code = parsed.searchParams.get("code");
+    const flowId = safeFlowId(parsed.searchParams.get("sb_flow_id"));
+    if (!code || !pending || !storage.hasVerifier(AUTH_STORAGE_KEY, flowId)) {
+      storage.clearVerifiers(AUTH_STORAGE_KEY);
+      return {
+        status: "error",
+        intent,
+        message:
+          "This sign-in link has expired or could not be verified. Please try again.",
+      };
+    }
+
+    try {
+      const res = await authClient.exchangeCodeForSession(
+        code,
+        flowId ? { flowId } : undefined,
+      );
+      if (res?.error || !res?.data?.session?.access_token) {
+        clearLocalAuth();
+        return {
+          status: "error",
+          intent,
+          message: "Couldn’t complete Google sign-in. Please try again.",
+        };
+      }
+      applySession(res.data.session);
+      emit();
+      return { status: "signed_in", intent };
+    } catch {
+      clearLocalAuth();
+      return {
+        status: "error",
+        intent,
+        message: "Couldn’t complete Google sign-in. Please try again.",
+      };
+    } finally {
+      storage.clearVerifiers(AUTH_STORAGE_KEY);
+    }
+  }
+
+  async function restoreSessionImpl(): Promise<boolean> {
+    if (!enabled || !authClient?.getSession) return false;
+    try {
+      const res = await authClient.getSession();
+      const session = res?.data?.session;
+      if (!session?.access_token) {
+        applySession(null);
+        return false;
+      }
+      applySession(session);
+      if (isExpiredOrExpiring(session, now()) && authClient.refreshSession) {
+        await tryRefreshSession();
+      }
+      return !!jwt;
+    } catch (err) {
+      if (!isRetryableAuthError(err)) applySession(null);
+      return false;
+    }
+  }
+
   return {
     enabled,
+    get ready() {
+      return ready;
+    },
     get address() {
       return address;
     },
@@ -365,11 +675,42 @@ export function backupApi(
     get signedIn() {
       return !!jwt;
     },
+    onChange(fn: () => void) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    initializeAuth(
+      currentHref: string = typeof location !== "undefined"
+        ? location.href
+        : "",
+    ): Promise<AuthInitResult> {
+      if (initPromise) return initPromise;
+      initPromise = (async () => {
+        try {
+          if (!enabled || !authClient) return { status: "none" as const };
+          const cb = await handleOAuthCallbackImpl(currentHref);
+          if (cb.status !== "none") return cb;
+          const restored = await restoreSessionImpl();
+          return restored
+            ? ({ status: "restored" } as const)
+            : ({ status: "none" } as const);
+        } finally {
+          ready = true;
+          emit();
+        }
+      })();
+      return initPromise;
+    },
+    handleOAuthCallback: handleOAuthCallbackImpl,
+    restoreSession: restoreSessionImpl,
     async signInWithGoogle(
       intent: OAuthIntent = "account",
       ageConfirmed = false,
-      currentOrigin: string =
-        typeof location !== "undefined" ? location.origin : "",
+      currentOrigin: string = typeof location !== "undefined"
+        ? location.origin
+        : "",
     ) {
       if (!enabled || !authClient)
         throw new SyncError("Google sign-in is not configured in this build.");
@@ -377,9 +718,7 @@ export function backupApi(
         throw new SyncError("Confirm that you are 18 or older to continue.");
       const redirectOrigin = safeOrigin(currentOrigin);
       if (!redirectOrigin)
-        throw new SyncError(
-          "Google sign-in requires HTTPS or localhost.",
-        );
+        throw new SyncError("Google sign-in requires HTTPS or localhost.");
       storage.clearVerifiers(AUTH_STORAGE_KEY);
       const pending: PendingFlow = {
         intent,
@@ -420,103 +759,6 @@ export function backupApi(
         throw new SyncError("Could not start Google sign-in. Try again.");
       }
     },
-    async handleOAuthCallback(
-      currentHref: string =
-        typeof location !== "undefined" ? location.href : "",
-    ): Promise<OAuthCallbackResult> {
-      if (!enabled || !authClient || !currentHref) return { status: "none" };
-      let parsed: URL;
-      try {
-        parsed = new URL(currentHref);
-      } catch {
-        return { status: "none" };
-      }
-      if (!hasAuthParams(parsed)) return { status: "none" };
-
-      const pending = readPending(pendingStorage, now());
-      const intent: OAuthIntent = pending?.intent ?? "account";
-      clearPending(pendingStorage);
-
-      const cleanHash =
-        intent === "books" ? "#books" : intent === "interest" ? "#plans" : "";
-      replaceUrl(parsed.pathname + cleanHash);
-
-      const hash = parsed.hash.startsWith("#") ? parsed.hash.slice(1) : parsed.hash;
-      const hashParams = new URLSearchParams(hash.includes("=") ? hash : "");
-      if (
-        hashParams.has("access_token") ||
-        hashParams.has("refresh_token") ||
-        parsed.searchParams.has("access_token") ||
-        parsed.searchParams.has("refresh_token")
-      ) {
-        storage.clearVerifiers(AUTH_STORAGE_KEY);
-        return {
-          status: "error",
-          intent,
-          message: "Sign-in response could not be verified. Please try again.",
-        };
-      }
-
-      const errorParam =
-        parsed.searchParams.get("error") ||
-        parsed.searchParams.get("error_code") ||
-        hashParams.get("error") ||
-        hashParams.get("error_code");
-      if (errorParam) {
-        storage.clearVerifiers(AUTH_STORAGE_KEY);
-        if (errorParam === "access_denied") {
-          return {
-            status: "cancelled",
-            intent,
-            message:
-              "Google sign-in was cancelled. Your local progress is unchanged.",
-          };
-        }
-        return {
-          status: "error",
-          intent,
-          message: "Couldn’t complete Google sign-in. Please try again.",
-        };
-      }
-
-      const code = parsed.searchParams.get("code");
-      const flowId = safeFlowId(parsed.searchParams.get("sb_flow_id"));
-      if (!code || !pending || !storage.hasVerifier(AUTH_STORAGE_KEY, flowId)) {
-        storage.clearVerifiers(AUTH_STORAGE_KEY);
-        return {
-          status: "error",
-          intent,
-          message:
-            "This sign-in link has expired or could not be verified. Please try again.",
-        };
-      }
-
-      try {
-        const res = await authClient.exchangeCodeForSession(
-          code,
-          flowId ? { flowId } : undefined,
-        );
-        if (res?.error || !res?.data?.session?.access_token) {
-          clearLocalAuth();
-          return {
-            status: "error",
-            intent,
-            message: "Couldn’t complete Google sign-in. Please try again.",
-          };
-        }
-        applySession(res.data.session);
-        return { status: "signed_in", intent };
-      } catch {
-        clearLocalAuth();
-        return {
-          status: "error",
-          intent,
-          message: "Couldn’t complete Google sign-in. Please try again.",
-        };
-      } finally {
-        storage.clearVerifiers(AUTH_STORAGE_KEY);
-      }
-    },
     async readPage(slug: string, page: number) {
       if (
         !Number.isInteger(page) ||
@@ -545,6 +787,7 @@ export function backupApi(
         await authClient?.signOut({ scope: "local" });
       } finally {
         clearLocalAuth();
+        emit();
       }
     },
     async get() {
