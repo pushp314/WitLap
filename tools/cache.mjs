@@ -5,7 +5,7 @@ const files = readdirSync("dist", { recursive: true, withFileTypes: true })
   .map((f) => f.parentPath.slice(4).split("\\").join("/") + "/" + f.name)
   .filter(
     (x) =>
-      !["/_headers", "/sw.js", "/social.jpg", "/pip-intro.mp4"].includes(x),
+      !["/_headers", "/404.html", "/sw.js", "/social.jpg", "/pip-intro.mp4"].includes(x),
   )
   .sort();
 const hash = createHash("sha256");
