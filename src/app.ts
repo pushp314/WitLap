@@ -1278,7 +1278,12 @@ if (
 ) {
   window.addEventListener("load", () =>
     navigator.serviceWorker
-      .register("/sw.js")
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((reg) => {
+        window.addEventListener("online", () => {
+          void reg.update().catch(() => {});
+        });
+      })
       .catch(() =>
         notify("Offline mode unavailable. You can still play online."),
       ),
