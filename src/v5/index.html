@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en-IN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>WitLap · Daily Lap</title>
+    <meta name="robots" content="noindex,nofollow,noarchive" />
+    <meta name="theme-color" content="#faf9f6" />
+    <meta
+      name="description"
+      content="Five problems. Two second opinions. Make your call."
+    />
+    <link rel="icon" href="/mark.svg" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="manifest" href="/v5/app.webmanifest" />
+    <link rel="stylesheet" href="/v5/style.css" />
+    <script src="/v5/entry.js" type="module"></script>
+  </head>
+  <body>
+    <div class="frame">
+      <header>
+        <a class="brand" href="/v5/"
+          ><img src="/mark.svg" width="30" height="30" alt="" />WitLap</a
+        >
+        <button
+          class="quiet"
+          data-a="page:3"
+          aria-label="Preview profile settings"
+        >
+          <span id="who">Demo A</span><span aria-hidden="true"> •••</span>
+        </button>
+      </header>
+      <div id="status" role="alert" hidden></div>
+      <div id="notice" role="status"></div>
+      <main id="main" tabindex="-1"></main>
+      <footer>Private V5 preview · Synthetic exercises</footer>
+      <nav aria-label="WitLap">
+        <button data-page="0" data-a="page:0">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="5" />
+            <path
+              d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"
+            /></svg
+          >Daily Lap
+        </button>
+        <button data-page="1" data-a="page:1">
+          <svg viewBox="0 0 24 24">
+            <path d="M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5" /></svg
+          >Practice
+        </button>
+        <button data-page="2" data-a="page:2">
+          <svg viewBox="0 0 24 24">
+            <path d="M4 3v17h17M9 14v-4m5 4V4m5 10V7" /></svg
+          >Progress
+        </button>
+        <button data-page="3" data-a="page:3">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14" /></svg
+          >Library
+        </button>
+      </nav>
+    </div>
+    <dialog aria-label="WitLap details">
+      <button class="x" aria-label="Close" data-a="close">×</button>
+      <div id="sheet" tabindex="-1"></div>
+    </dialog>
+  </body>
+</html>

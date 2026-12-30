@@ -1,4 +1,4 @@
-// Rebuild the standalone playtest file after the production build.
+// Rebuild the standalone playtest file from the guest output of npm run check.
 import fs from "node:fs";
 const read = (p) => fs.readFileSync("dist" + p, "utf8");
 const data = (p, mime) =>
@@ -6,6 +6,10 @@ const data = (p, mime) =>
 let html = read("/index.html");
 import { build } from "vite";
 const result = await build({
+  // Inline only. Do not select production or rewrite dist/_headers a second time.
+  mode: "test",
+  configFile: false,
+  envDir: false,
   logLevel: "error",
   build: {
     write: false,

@@ -1,0 +1,116 @@
+// Staging entry only. The V4 assets binding and its miss handler remain unchanged.
+import original from "./index.ts";
+import { validatePacket, type Packet } from "../src/v5/model.ts";
+// @ts-ignore generated private assets, excluded from git
+import { shell, lesson } from "../.wrangler/v5/files.js";
+
+type Env = Parameters<typeof original.fetch>[1] & {
+  V5_TICKET?: string;
+  V5_PUBLISHABLE?: string;
+  PIP_R1?: string;
+  SHADOW_LAB?: string;
+};
+const security = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' blob:; connect-src 'self'; worker-src 'self'",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "X-Robots-Tag": "noindex, nofollow, noarchive",
+  "X-Frame-Options": "DENY",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+};
+function reply(
+  body: BodyInit | null,
+  status = 200,
+  type = "application/json",
+  cache = "private, no-store",
+) {
+  return new Response(body, {
+    status,
+    headers: { ...security, "Content-Type": type, "Cache-Control": cache },
+  });
+}
+const route =
+  "https://ngyqmqecdmkygsajvvia.supabase.co/rest/v1/rpc/witlap_v5_today";
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const u = new URL(req.url),
+      path = u.pathname;
+    if (path !== "/v5" && !path.startsWith("/v5/"))
+      return original.fetch(req, env);
+    if (
+      u.hostname !== "witlap-staging.pusprajsharma314.workers.dev" &&
+      !["127.0.0.1", "localhost"].includes(u.hostname)
+    )
+      return reply(null, 404);
+    if (!["GET", "HEAD"].includes(req.method)) return reply(null, 405);
+    if (path === "/v5") return Response.redirect(u.origin + "/v5/", 302);
+    if (u.search) return reply(null, 400);
+    const r1 = env.PIP_R1 === "true" && Object.keys(lesson).length > 0;
+    if (path === "/v5/features")
+      return reply(
+        req.method === "HEAD"
+          ? null
+          : JSON.stringify({ r1, lab: env.SHADOW_LAB === "true" }),
+      );
+    if (path === "/v5/today") {
+      if (!env.V5_TICKET || !env.V5_PUBLISHABLE?.startsWith("sb_publishable_"))
+        return reply(null, 503);
+      try {
+        const data = await fetch(route, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: env.V5_PUBLISHABLE,
+            "x-witlap-stage": env.V5_TICKET,
+          },
+          body: "{}",
+          redirect: "error",
+          signal: AbortSignal.timeout(6000),
+        });
+        if (data.status === 204) return reply("null");
+        if (!data.ok) return reply(null, 503);
+        const value = (await data.json()) as Packet | null;
+        if (value !== null) validatePacket(value);
+        return reply(req.method === "HEAD" ? null : JSON.stringify(value));
+      } catch {
+        return reply(null, 503);
+      }
+    }
+    if (Object.hasOwn(shell, path)) {
+      const [type, value] = shell[path];
+      return reply(
+        req.method === "HEAD" ? null : value,
+        200,
+        type,
+        "private, no-cache",
+      );
+    }
+    if (r1 && Object.hasOwn(lesson, path)) {
+      const [type, b64] = lesson[path],
+        bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") || "");
+      if (range) {
+        const first = Number(range[1]),
+          last = Math.min(
+            bytes.length - 1,
+            range[2] ? Number(range[2]) : bytes.length - 1,
+          );
+        if (first > last) return reply(null, 416);
+        const result = reply(
+          req.method === "HEAD" ? null : bytes.slice(first, last + 1),
+          206,
+          type,
+        );
+        result.headers.set(
+          "Content-Range",
+          "bytes " + first + "-" + last + "/" + bytes.length,
+        );
+        result.headers.set("Accept-Ranges", "bytes");
+        return result;
+      }
+      return reply(req.method === "HEAD" ? null : bytes, 200, type);
+    }
+    return reply(null, 404);
+  },
+};

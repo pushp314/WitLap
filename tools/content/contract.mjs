@@ -69,7 +69,7 @@ export function freeze(value) {
 }
 
 // Hash only validated JSON. Object insertion order is irrelevant. Array order is material.
-function canonical(value) {
+export function canonical(value) {
   if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
   if (value && typeof value === "object")
     return "{" + Object.keys(value).sort().map(k => JSON.stringify(k) + ":" + canonical(value[k])).join(",") + "}";

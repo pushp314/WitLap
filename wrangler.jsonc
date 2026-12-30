@@ -19,7 +19,7 @@
   "env": {
     "staging": {
       "name": "witlap-staging",
-      "main": "worker/index.ts",
+      "main": "worker/v5.ts",
       "workers_dev": true,
       "preview_urls": false,
       "observability": {
