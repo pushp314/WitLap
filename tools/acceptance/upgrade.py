@@ -54,6 +54,14 @@ def update(p):
     const change=new Promise(ok=>navigator.serviceWorker.addEventListener('controllerchange',()=>ok(1),{once:true}));
     await reg.update();return await Promise.race([change,new Promise((_,fail)=>setTimeout(()=>fail(Error('no new controller')),12000))])}"""
     )
+    # controllerchange can precede the end of the activate event's waitUntil.
+    # Observe the actual completion barrier before asserting the cache invariant.
+    print("controllerchange", cached(p),p.evaluate("navigator.serviceWorker.controller.state"))
+    for _ in range(100):
+        if p.evaluate("navigator.serviceWorker.controller.state")=="activated":break
+        p.wait_for_timeout(40)
+    assert p.evaluate("navigator.serviceWorker.controller.state")=="activated"
+    print("activated",cached(p))
     assert len(cached(p)) == 1
     assert p.evaluate("caches.has('unchanged-control')")
 
