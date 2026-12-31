@@ -27,7 +27,7 @@ function same(a: unknown, b: unknown) {
   return stable(a) === stable(b);
 }
 export function verify(p: Profile) {
-  check(new TextEncoder().encode(JSON.stringify(p)).length <= 262144);
+  check(new TextEncoder().encode(JSON.stringify(p)).length <= 1048576);
   fields(
     p,
     "schema revision history focus active practice memory guided studying lessons",

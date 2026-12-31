@@ -44,6 +44,14 @@ insert into auth.users values ('${first}'),('${second}');`);
     true,
   );
   await db.exec(migration);
+  const upgrade = readFileSync("supabase/staging/rc2_recovery.sql", "utf8");
+  await db.exec("begin;" + upgrade + "rollback;");
+  assert.ok(
+    await one(
+      "select 1 v from pg_constraint where conname='rc1_backups_state_check'",
+    ),
+  );
+  await db.exec(upgrade);
   await db.exec("set role anon");
   await assert.rejects(sync("read"), /permission denied/);
   await assert.rejects(
@@ -56,8 +64,8 @@ insert into auth.users values ('${first}'),('${second}');`);
     {},
     { ...state, schema: 2 },
     { ...state, secret: "personal" },
-    { ...state, history: Array(31).fill(0) },
-    { ...state, memory: { blob: "a".repeat(270000) } },
+    { ...state, history: Array(121).fill(0) },
+    { ...state, memory: { blob: "a".repeat(1048577) } },
   ])
     await assert.rejects(sync("save", null, invalid));
   const initial = await sync("save", null, state);
@@ -144,6 +152,51 @@ insert into auth.users values ('${first}'),('${second}');`);
   ])
     await assert.rejects(sync("save", done.version, doc), /conflict/);
   assert.deepEqual((await sync("read")).state, completed);
+  let rev = done.version;
+  const extended = structuredClone(completed);
+  for (let i = 1; i <= 120; i++) {
+    const lap = structuredClone(completed.history[0]);
+    lap.packet.date = new Date(Date.UTC(2026, 11, 31 + i))
+      .toISOString()
+      .slice(0, 10);
+    extended.history.unshift(lap);
+    extended.focus.unshift({ ...completed.focus[0], day: i + 1 });
+    if ([29, 30, 59, 119].includes(i)) {
+      const saved = await sync("save", rev, extended);
+      rev = saved.version;
+      assert.deepEqual((await sync("read")).state, extended);
+      await assert.rejects(
+        sync("save", rev, {
+          ...extended,
+          history: extended.history.slice(0, -1),
+        }),
+        /conflict/,
+      );
+    }
+  }
+  await assert.rejects(sync("save", rev, extended), /capacity/);
+  assert.equal((await sync("read")).state.history.length, 120);
+  await role(second);
+  const helped = {
+    ...state,
+    active: {
+      ...round,
+      phase: "ask",
+      locked: "",
+      lines: completed.history[0].lines.slice(0, 1),
+      reread: true,
+      help: true,
+    },
+  };
+  const x = await sync("save", null, helped);
+  await assert.rejects(sync("save", x.version, completed), /help conflict/);
+  const correct = structuredClone(completed);
+  Object.assign(correct.history[0].lines[1], { reread: true, help: true });
+  await sync("save", x.version, correct);
+  await role(first);
+  console.log(
+    "PASS RC2 migration rollback, exact retrieval 30/31/60/120 laps + Focus, reject 121 and help regression",
+  );
   await db.exec(`reset role;insert into witlap_private.books(slug,title,price_paise,page_count)values('test-1','Fixture',100,2);
 insert into witlap_private.book_pages values('test-1',1,'first'),('test-1',2,'last');`);
   await assert.rejects(

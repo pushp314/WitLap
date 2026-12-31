@@ -177,7 +177,10 @@ export function validatePacket(p: Packet) {
   return p;
 }
 
+// RC2 staging uses a bounded recovery snapshot. Never evict an original.
+export const RESULT_LIMIT = 120;
 export function start(p: Profile, packet: Packet) {
+  ensure(p.history.length < RESULT_LIMIT);
   validatePacket(packet);
   ensure(!p.active && !p.history.some((h) => h.packet.date >= packet.date));
   p.active = {
@@ -214,8 +217,9 @@ export function advance(p: Profile) {
   const l = p.active;
   ensure(l && l.phase === "review");
   if (l.lines.length === 5) {
+    ensure(p.history.length < RESULT_LIMIT);
     l.phase = "done";
-    p.history = [l, ...p.history].slice(0, 30);
+    p.history = [l, ...p.history];
     p.active = null;
   } else l.phase = l.lines.length === 1 ? "read" : "ask";
 }
@@ -239,7 +243,7 @@ export function validateLap(l: Lap, archived = false) {
         (!!c.advice || r.first === r.final) &&
         typeof r.help === "boolean" &&
         typeof r.reread === "boolean" &&
-        (!r.reread || i === 1)
+        (!r.reread || (i === 1 && r.help))
       );
     }),
   );
@@ -269,9 +273,9 @@ export function validate(p: Profile) {
   );
   ensure(
     Array.isArray(p.history) &&
-      p.history.length <= 30 &&
+      p.history.length + (p.active ? 1 : 0) <= RESULT_LIMIT &&
       Array.isArray(p.focus) &&
-      p.focus.length <= 30,
+      p.focus.length <= RESULT_LIMIT,
   );
   p.history.forEach((l, i) => {
     validateLap(l, true);
@@ -289,6 +293,12 @@ export function validate(p: Profile) {
   );
   ensure(
     typeof p.guided === "boolean" &&
+      p.practice &&
+      typeof p.practice === "object" &&
+      !Array.isArray(p.practice) &&
+      p.memory &&
+      typeof p.memory === "object" &&
+      !Array.isArray(p.memory) &&
       Object.keys(p.practice).length <= 80 &&
       Object.keys(p.memory).length <= 3,
   );
@@ -328,8 +338,12 @@ export function validate(p: Profile) {
   return p;
 }
 export function recordFocus(p: Profile, f: Focus) {
-  ensure(validFocus(f) && !p.focus.some((x) => x.day === f.day));
-  p.focus = [f, ...p.focus].slice(0, 30);
+  ensure(
+    p.focus.length < RESULT_LIMIT &&
+      validFocus(f) &&
+      !p.focus.some((x) => x.day === f.day),
+  );
+  p.focus = [f, ...p.focus];
 }
 export function facts(l: Lap) {
   ensure(l.lines.length === 5);
