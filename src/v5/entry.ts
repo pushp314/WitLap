@@ -7,6 +7,7 @@ import {
   ist,
   label,
   recordFocus,
+  RESULT_LIMIT,
   start,
   summary,
   validatePacket,
@@ -54,7 +55,7 @@ const date = (d: string) =>
   });
 const image = (name: string) => `<img class="pip" src="/${name}.webp" alt="">`;
 const nav = ["Daily Lap", "Practice", "Progress", "Library"];
-import { merge, verify, trends } from "../rc/sync.ts";
+import { merge, verify, trends, sameSnapshot } from "../rc/sync.ts";
 import { archive } from "../rc/archive.ts";
 import type { Connection, Book } from "../rc/connect.ts";
 const qa =
@@ -165,6 +166,14 @@ async function refresh() {
 function hero(title: string, caption: string, pic = "pip") {
   return `<section class="hero"><div>${badge(caption)}<h1>${safe(title)}</h1></div>${image(pic)}</section>`;
 }
+function capacity() {
+  return (
+    "<p>This preview holds " +
+    RESULT_LIMIT +
+    " results per activity. All your originals are still here. Download a copy before you change devices. Free practice stays open.</p>" +
+    button("export", "Download progress")
+  );
+}
 function home() {
   const l = p.active,
     result = complete();
@@ -174,9 +183,16 @@ function home() {
       `<div class="panel">${progress(l)}<h2>${headings[position(l)]}</h2><p>Question ${position(l) + 1} of 5 · ${l.phase === "advice" ? "Your first choice is locked" : l.phase === "review" ? "Check the explanation" : "Ready when you are"}</p>${cta("resume", "Resume")}</div>`
     );
   if (result) return finish(result);
+  if (p.history.length >= RESULT_LIMIT)
+    return (
+      hero("Your saved laps are full", "Progress") +
+      capacity() +
+      button("page:1", "Explore free practice")
+    );
+
   return (
     hero("Take five for yourself.", packet ? date(packet.date) : "Daily Lap") +
-    `<section class="panel"><h2>Five questions. Your call.</h2><p>Think first. On two questions, Pip will offer a second opinion. It can be wrong.</p>
+    `<section class="panel welcome"><h2>Five questions. Your call.</h2><p>Think first. Pip offers a tip on two questions. It might be wrong.</p>
     <div class="pills">${["Numbers", "Reading", "Logic", "Rates"].map(tag).join("")}</div>
     ${packet ? cta("start", "Start my lap") : error ? `<p role="status">${safe(error)}</p>${button("retry", "Try again")}` : '<div class="skeleton" aria-label="Getting today’s lap"></div>'}
     </section>${!qa && !p.history.length ? button("guide", "How does it work?") : ""}${button("page:1", "Explore free practice", "quiet")}${p.history.length ? button("report:0", "View last report") : ""}`
@@ -185,7 +201,7 @@ function home() {
 const position = (l: Lap) => l.lines.length - (l.phase === "review" ? 1 : 0);
 function progress(l: Lap) {
   const i = position(l);
-  return `<div class="progress" aria-label="Question ${i + 1} of 5">${l.packet.cards.map((_, j) => `<b class="${j < i ? "past" : j === i ? "now" : ""}"></b>`).join("")}</div>`;
+  return `<div class="progress" role="progressbar" aria-label="Daily Lap" aria-valuemin="1" aria-valuemax="5" aria-valuenow="${i + 1}" aria-valuetext="Question ${i + 1} of 5">${l.packet.cards.map((_, j) => `<b class="${j < i ? "past" : j === i ? "now" : ""}"></b>`).join("")}</div>`;
 }
 function question(l: Lap) {
   const i = position(l),
@@ -210,7 +226,7 @@ function question(l: Lap) {
         : "") +
       (c.options.length
         ? `<div class="options">${c.options.map((o) => button("answer:" + o.id, o.label)).join("")}</div>`
-        : `<form id="number"><label for="digits">Your answer in ${safe(c.unit)}</label><input id="digits" inputmode="numeric" pattern="[0-9]{1,6}" required autocomplete="off" placeholder="Whole number"><button type="submit" class="cta">Check answer</button></form>`) +
+        : `<form id="number"><label for="digits">Your answer in ${safe(c.unit)}</label><input id="digits" inputmode="numeric" enterkeyhint="done" title="Type up to six digits without spaces or a decimal point" pattern="[0-9]{1,6}" required autocomplete="off" placeholder="Whole number"><button type="submit" class="cta">Check answer</button></form>`) +
       (a
         ? "<small>Make your own choice before seeing Pip’s suggestion.</small>"
         : "");
@@ -266,14 +282,14 @@ function report(l: Lap) {
     .map((r, i) => {
       const c = l.packet.cards[i];
       return `<section class="detail">${badge(i + 1 + " · " + c.skill + (r.reread ? " · Reread" : ""))}
-    <h3>${safe(c.prompt)}</h3>${c.passage ? `<p>${safe(c.passage)}</p>` : ""}
+    <h3>${safe(c.prompt)}</h3>${c.passage ? `<p>${safe(c.passage)}</p><small>${r.reread ? "Read again" : "Read once"} · ${r.help ? "Help used" : "No help used"}</small>` : ""}
     <p>First · ${safe(label(c, r.first))}<br>Final · ${safe(label(c, r.final))}<br>
     ${c.advice ? "Pip · " + safe(label(c, c.advice.option_id)) + "<br>" : ""}Answer · ${safe(label(c, c.key))}</p>
     <p>${safe(c.why)}</p></section>`;
     })
     .join(
       "",
-    )}<small>Synthetic release ${safe(l.packet.release.slice(0, 12))}</small>
+    )}<small>Synthetic release ${safe(l.packet.release.slice(0, 12))} · Revisions ${l.packet.cards.map((c) => c.version).join(" / ")}</small>
   ${cta("print", "Print or save PDF")}${button("close", "Done")}`;
 }
 import { series } from "../rc/series.ts";
@@ -294,7 +310,7 @@ function practice() {
   return (
     hero("Practice your way", "Free · Unscored", "reader") +
     `<section class="panel">${badge("Focus")}<h2>Tap or wait?</h2><p>Tap for circles. Let diamonds pass.</p>
-  ${cta("rehearse", "Untimed rehearsal")}${button("focus", focusRecord() ? "View original" : "One-minute round")}</section>
+  ${cta("rehearse", "Untimed rehearsal")}${!focusRecord() && p.focus.length >= RESULT_LIMIT ? capacity() : button("focus", focusRecord() ? "View original" : "One-minute round")}</section>
   ${enabled ? '<section class="panel">' + badge("Learn with Pip · Play & Solve") + "<h2>The memory walk</h2>" + button("pip", "Try Memory Walk") + "</section>" : ""}
   ${allLessons ? '<section class="panel">' + badge("Play & Solve") + "<h2>Learn with Pip</h2>" + button("learn:list", "Browse private lessons") + "</section>" : ""}
   <h2>Free practice</h2>${drills.map((d) => button("drill:" + d.id, d.title + " · " + d.level + (p.practice[d.id] ? " · Review" : ""), "list")).join("")}`
@@ -306,9 +322,9 @@ function journey() {
     d = choose(p, "Reading", e.offer);
   const overview =
     hero("My Journey", "Progress", "winner") +
-    `<h2>Saved laps</h2>${p.history.map((l, i) => button("report:" + i, date(l.packet.date) + " · " + facts(l).final + "/5", "list")).join("") || "<p>Complete your first lap to see a report.</p>"}`;
-  if (!lab)
-    return overview + routeCard() + button("page:1", "Explore free practice");
+    (!lab ? routeCard() : "") +
+    `<h2>Saved laps${p.history.length ? " · " + p.history.length : ""}</h2>${p.history.map((l, i) => (i === 5 ? "<details><summary>Earlier laps</summary>" : "") + button("report:" + i, date(l.packet.date) + " · " + facts(l).final + "/5", "list")).join("") || "<p>Complete your first lap to see a report.</p>"}${p.history.length > 5 ? "</details>" : ""}`;
+  if (!lab) return overview + button("page:1", "Explore free practice");
   return (
     overview +
     `<section class="panel">${badge("Synthetic practice lab")}<h2>Try a sample history</h2>
@@ -363,7 +379,7 @@ function accounts() {
         button("acct:archive", "Earlier results on this device")) +
     button("export", "Download progress") +
     "</section>" +
-    '<h2>Explore WitLap</h2><p>Earlier reports, saved practice and Focus rounds keep their original format.</p><a href="/#stats" class="button">Original reports & PDFs</a><a href="/#library" class="button">Original practice paths</a><a href="/#notes" class="button">Research notes</a>'
+    '<details><summary>Earlier WitLap & research</summary><p>These open the original app. Your two histories stay separate. Use Back to return.</p><a href="/#stats" class="button">Original reports & PDFs</a><a href="/#library" class="button">Original practice paths</a><a href="/#notes" class="button">Research notes</a></details>'
   );
 }
 function routeCard() {
@@ -397,7 +413,8 @@ function routeCard() {
     "</section>"
   );
 }
-let networkBusy = false;
+let networkBusy = false,
+  panelEpoch = 0;
 async function account(op: string, num?: string) {
   if (qa || networkBusy) return;
   if (op === "signin") {
@@ -454,6 +471,7 @@ async function account(op: string, num?: string) {
     return;
   }
   networkBusy = true;
+  const atRequest = panelEpoch;
   try {
     if (op === "logout") {
       try {
@@ -472,7 +490,9 @@ async function account(op: string, num?: string) {
     }
     if (vault.blocked || invalid) throw Error("storage");
     if (op === "login" && !accountId) {
-      await (await client()).login();
+      const auth = await client();
+      if (!dialog.open || atRequest !== panelEpoch) return;
+      await auth.login(() => dialog.open && atRequest === panelEpoch);
       return;
     }
     if (op === "restore" && !accountId) {
@@ -484,7 +504,13 @@ async function account(op: string, num?: string) {
     const id = accountId,
       rev = p.revision;
     const show = (html: string) => {
-      if (id === accountId && rev === p.revision && page === 3) panel(html);
+      if (
+        id === accountId &&
+        rev === p.revision &&
+        page === 3 &&
+        panelEpoch === atRequest
+      )
+        panel(html);
     };
     if (op === "books") {
       const list = await (await client()).shelf(id);
@@ -500,6 +526,7 @@ async function account(op: string, num?: string) {
         )
       )
         throw Error();
+      if (atRequest !== panelEpoch) return;
       books = list;
       show(
         "<h2>My books</h2>" +
@@ -545,7 +572,7 @@ async function account(op: string, num?: string) {
       const r = guest
         ? { state: await vault.read("guest"), version: null }
         : await (await client()).read(id);
-      if (rev !== p.revision || page !== 3) return;
+      if (rev !== p.revision || page !== 3 || panelEpoch !== atRequest) return;
       const source = r ? verify(r.state) : blank();
       remoteCopy = source;
       const state = merge(p, source);
@@ -599,7 +626,12 @@ async function account(op: string, num?: string) {
       } else if (!d.guest) {
         if ((await vault.read(user)).revision !== rev) throw Error("stale");
         const ack = await (await client()).save(id, d.state, d.version);
-        if (!ack.version || ack.version === d.version) throw Error("stale");
+        if (
+          !ack.version ||
+          ack.version === d.version ||
+          !sameSnapshot(ack.state, d.state)
+        )
+          throw Error("stale");
         show(
           "<h2>Backup saved</h2><p>Device progress is unchanged.</p>" +
             button("close", "Done"),
@@ -617,7 +649,7 @@ async function account(op: string, num?: string) {
           : code === "storage"
             ? "Reload saved progress before connecting."
             : "Couldn’t verify access. Check your connection or sign in again.";
-    if (page === 3)
+    if (page === 3 && atRequest === panelEpoch)
       panel(
         "<h2>Couldn’t continue</h2><p>" +
           msg +
@@ -640,10 +672,20 @@ async function recover() {
     cancel = params.has("error") || location.hash.includes("error=");
   if (location.search || location.hash) history.replaceState(null, "", "/v5/");
   if (cancel) {
+    try {
+      sessionStorage.removeItem("witlap-rc1-auth-start");
+      sessionStorage.removeItem("witlap-rc1-auth-code-verifier");
+    } catch {}
     out("Sign-in cancelled. Guest progress is still here.");
     return;
   }
   try {
+    if (
+      code &&
+      (!sessionStorage.getItem("witlap-rc1-auth-start") ||
+        !sessionStorage.getItem("witlap-rc1-auth-code-verifier"))
+    )
+      throw Error("expired");
     if (code || sessionStorage.getItem("witlap-rc1-auth")) {
       accountId = await (await client()).resume(code);
       user = "account:" + accountId;
@@ -666,6 +708,15 @@ function library() {
   <a class="button" href="/">Open original WitLap</a>`
   );
 }
+// One navigation step above Home, plus one for an open sheet.
+function navigate(pageIndex: number, inLap = false) {
+  const state = { page: pageIndex, lap: inLap };
+  const nested = !!(history.state?.page || history.state?.lap);
+  if (!pageIndex && !inLap && nested) {
+    history.back();
+  } else if (nested) history.replaceState(state, "", location.href);
+  else if (pageIndex || inLap) history.pushState(state, "", location.href);
+}
 function render(focus = true) {
   if (playing && !p.active) playing = false;
   board.innerHTML = playing
@@ -678,6 +729,10 @@ function render(focus = true) {
       b.setAttribute("aria-current", page === i ? "page" : "false"),
     );
   $("#who").textContent = qa ? "Demo " + user : accountId ? "Account" : "Guest";
+  $("header button").setAttribute(
+    "aria-label",
+    $("#who").textContent + " · Library and account settings",
+  );
   if (focus) {
     window.scrollTo(0, 0);
     board.focus({ preventScroll: true });
@@ -701,6 +756,7 @@ function panel(html: string) {
 }
 function dismiss() {
   if (!dialog.open) return;
+  panelEpoch++;
   sheet.querySelector("video")?.pause();
   stop();
   stop = () => {};
@@ -710,6 +766,7 @@ function dismiss() {
   books = [];
   sheet.replaceChildren();
   dialog.close();
+  dialog.classList.remove("sharing");
   focusBusy = false;
   const op = remembered?.dataset.a;
   if (op?.startsWith("drill:")) render(false);
@@ -729,12 +786,22 @@ dialog.oncancel = (e) => {
   e.preventDefault();
   close();
 };
-window.onpopstate = () => {
-  if (dialog.open) dismiss();
-  else if (playing) {
-    playing = false;
-    render();
+window.onpopstate = (ev) => {
+  if (dialog.open) {
+    dismiss();
+    return;
   }
+  // A programmatic Close already restored focus and scroll.
+  const target = [0, 1, 2, 3].includes(ev.state?.page) ? ev.state.page : 0;
+  const lap = !!(ev.state?.lap && p.active);
+  if (page === target && playing === lap) return;
+  panelEpoch++;
+  page = target;
+  playing = lap;
+  switching = false;
+  justCompleted = false;
+  render();
+  if (!playing && !page && (!packet || packet.date !== ist())) void refresh();
 };
 window.addEventListener("pagehide", () => {
   sheet.querySelector("video")?.pause();
@@ -790,6 +857,7 @@ function focusPanel() {
 }
 async function timed() {
   if (focusBusy || focusRecord()) return focusPanel();
+  if (p.focus.length >= RESULT_LIMIT) return panel(capacity());
   if (invalid || vault.blocked)
     return panel(
       "<p>Saved storage is required for a timed result.</p>" +
@@ -839,6 +907,7 @@ async function timed() {
   else await begin();
 }
 function share() {
+  dialog.classList.add("sharing");
   panel(
     badge("Score-free preview") +
       "<h2>Five questions. Your call.</h2>" +
@@ -1009,9 +1078,11 @@ async function action(key: string) {
     return;
   }
   if (a === "page") {
+    panelEpoch++;
     playing = false;
     justCompleted = false;
     page = i;
+    navigate(i);
     render();
     if (!i && (!packet || packet.date !== ist())) void refresh();
     return;
@@ -1087,12 +1158,14 @@ async function action(key: string) {
       if (!(await change((s) => start(s, packet!)))) return;
     }
     playing = !!p.active;
+    if (playing) navigate(0, true);
     switching = false;
     render();
     return;
   }
   if (a === "pause") {
     playing = false;
+    navigate(0);
     render();
     return;
   }
@@ -1127,6 +1200,7 @@ async function action(key: string) {
         playing = false;
         page = 0;
         justCompleted = true;
+        navigate(0);
       }
       render();
     }
@@ -1282,6 +1356,7 @@ document.addEventListener("change", (e) => {
   }
 });
 async function boot() {
+  history.scrollRestoration = "manual";
   history.replaceState(null, "", location.href);
   try {
     if (qa && sessionStorage.getItem("witlap-demo") === "B") user = "B";

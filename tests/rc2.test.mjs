@@ -9,7 +9,7 @@ import {
   facts,
   validate,
 } from "../src/v5/model.ts";
-import { merge, verify } from "../src/rc/sync.ts";
+import { merge, verify, sameSnapshot } from "../src/rc/sync.ts";
 import { workshop, dayPacket } from "../tools/content/week.mjs";
 const packet = dayPacket(workshop("2026-12-30"));
 const date = (i) =>
@@ -83,4 +83,13 @@ test("reject contradictory help and synthetic formats before combining", () => {
   assert.throws(() => verify(a));
   for (const key of ["practice", "memory"])
     assert.throws(() => verify({ ...blank(), [key]: [] }));
+});
+test("save acknowledgement accepts reordered JSON but never a different answer", () => {
+  const submitted = fill(blank(), 0, 1);
+  const received = Object.fromEntries(
+    Object.entries(structuredClone(submitted)).reverse(),
+  );
+  assert.ok(sameSnapshot(received, submitted));
+  received.history[0].lines[0].final = "C";
+  assert.equal(sameSnapshot(received, submitted), false);
 });

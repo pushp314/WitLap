@@ -30,8 +30,13 @@
     "wrangler": "4.177.0"
   },
   "dependencies": {
+    "@supabase/auth-js": "2.121.0",
     "@supabase/supabase-js": "2.121.0",
-    "jspdf": "4.2.1",
-    "@supabase/auth-js": "2.121.0"
+    "jspdf": "4.2.1"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
   }
 }

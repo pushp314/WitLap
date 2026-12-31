@@ -704,3 +704,114 @@ article,
   width: 100%;
   margin: 0.4rem 0;
 }
+
+/* Keep both score tiles and other personal details outside the sharing surface. */
+dialog.sharing::backdrop {
+  background: #faf9f6;
+}
+body:has(dialog.sharing[open]) .frame {
+  visibility: hidden;
+}
+html {
+  scroll-padding-block: 14px calc(100px + env(safe-area-inset-bottom));
+}
+.frame {
+  padding-left: max(clamp(16px, 5vw, 32px), env(safe-area-inset-left));
+  padding-right: max(clamp(16px, 5vw, 32px), env(safe-area-inset-right));
+}
+nav {
+  padding-left: max(4px, env(safe-area-inset-left));
+  padding-right: max(4px, env(safe-area-inset-right));
+}
+.brand {
+  min-height: 44px;
+}
+summary {
+  display: list-item;
+  padding: 15px 4px;
+  min-height: 48px;
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--brand);
+}
+summary:focus-visible {
+  outline: 3px solid #237369;
+  outline-offset: 2px;
+}
+details {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+dialog[open] {
+  scroll-padding-top: 56px;
+  max-height: min(93dvh, calc(100dvh - env(safe-area-inset-top) - 8px));
+}
+dialog .x {
+  background: white;
+}
+.hero .pip {
+  aspect-ratio: 1;
+}
+.welcome .pills {
+  justify-content: start;
+  gap: 5px;
+}
+.welcome .chip {
+  padding: 5px 8px;
+}
+@container (max-width:21rem) {
+  .welcome .pills {
+    display: flex;
+  }
+  .welcome .chip {
+    font-size: 0.75rem;
+    padding-inline: 6px;
+  }
+}
+@media (max-height: 740px) {
+  header {
+    min-height: 52px;
+    margin-bottom: 14px;
+  }
+  .hero {
+    min-height: 92px;
+    margin: 10px 0 14px;
+  }
+  .hero .pip {
+    max-height: 100px;
+  }
+  .panel {
+    margin: 14px 0;
+  }
+  .prompt {
+    margin: 18px 0;
+  }
+  aside {
+    padding: 14px;
+  }
+  .welcome .cta {
+    margin-top: 14px;
+  }
+}
+@media (max-width: 370px) {
+  .welcome .pills {
+    display: flex;
+    gap: 4px;
+  }
+  .welcome .chip {
+    font-size: 0.75rem;
+    padding: 5px;
+  }
+  .panel h2 {
+    font-size: 1.22rem;
+  }
+}
+@media (forced-colors: active) {
+  nav button[aria-current="page"],
+  .progress .now {
+    outline: 2px solid Highlight;
+  }
+  .progress b {
+    border: 1px solid ButtonText;
+  }
+}

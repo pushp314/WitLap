@@ -51,6 +51,9 @@ export function verify(p: Profile) {
   if (p.studying) fields(p.studying, "id hidden help");
   return p;
 }
+export function sameSnapshot(ack: Profile, submitted: Profile) {
+  return same(verify(ack), submitted);
+}
 function prefix(a: Lap, b: Lap) {
   check(
     same(a.packet, b.packet) && a.lines.every((x, i) => same(x, b.lines[i])),

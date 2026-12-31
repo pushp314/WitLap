@@ -78,7 +78,7 @@ export async function connect() {
     return value;
   }
   return {
-    async login() {
+    async login(stillOpen: () => boolean) {
       if (!crypto.subtle || !isSecureContext) throw Error("pkce");
       const { data, error } = await auth.signInWithOAuth({
         provider: "google",
@@ -95,6 +95,10 @@ export async function connect() {
         u.searchParams.get("code_challenge_method")?.toLowerCase() !== "s256"
       )
         throw Error("pkce");
+      if (!stillOpen()) {
+        sessionStorage.removeItem(key + "-code-verifier");
+        return;
+      }
       sessionStorage.setItem(intent, String(Date.now()));
       location.assign(u.href);
     },
@@ -107,8 +111,10 @@ export async function connect() {
           elapsed < 0 ||
           elapsed > 600000 ||
           !sessionStorage.getItem(key + "-code-verifier")
-        )
+        ) {
+          sessionStorage.removeItem(key + "-code-verifier");
           throw Error("expired");
+        }
         const { error } = await auth.exchangeCodeForSession(code);
         if (error) throw Error("exchange");
       }
