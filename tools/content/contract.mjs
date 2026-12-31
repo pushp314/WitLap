@@ -119,7 +119,7 @@ export function decode(bytes) {
 }
 
 // Implements just the fixed vocabulary above. No schema or executable expressions from input.
-function shape(value, spec, path, fail) {
+export function shape(value, spec, path, fail) {
   const bad = () => fail(path, "FIELD");
   if (spec.enum) return spec.enum.includes(value) || bad();
   if (spec.anyOf) return value === null || shape(value, spec.anyOf[0], path, fail);
