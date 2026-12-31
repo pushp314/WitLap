@@ -28,6 +28,7 @@ const mime = {
   ".mp4": "video/mp4",
 };
 const env = {
+  PIP_SERIES: process.argv.includes("--series") ? "true" : "false",
   PIP_R1: process.argv.includes("--r1") ? "true" : "false",
   SHADOW_LAB: "true",
   V5_TICKET: "local-only",

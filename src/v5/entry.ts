@@ -276,12 +276,27 @@ function report(l: Lap) {
     )}<small>Synthetic release ${safe(l.packet.release.slice(0, 12))}</small>
   ${cta("print", "Print or save PDF")}${button("close", "Done")}`;
 }
+import { series } from "../rc/series.ts";
+let allLessons = false;
+const lessonPlayer = series({
+  safe,
+  button,
+  panel,
+  sheet,
+  read: () => p.lessons ?? {},
+  save: (id, mark) =>
+    change((s) => {
+      s.lessons ??= {};
+      s.lessons[id] ??= mark;
+    }),
+});
 function practice() {
   return (
     hero("Practice your way", "Free · Unscored", "reader") +
     `<section class="panel">${badge("Focus")}<h2>Tap or wait?</h2><p>Tap for circles. Let diamonds pass.</p>
   ${cta("rehearse", "Untimed rehearsal")}${button("focus", focusRecord() ? "View original" : "One-minute round")}</section>
   ${enabled ? '<section class="panel">' + badge("Learn with Pip · Play & Solve") + "<h2>The memory walk</h2>" + button("pip", "Try Memory Walk") + "</section>" : ""}
+  ${allLessons ? '<section class="panel">' + badge("Play & Solve") + "<h2>Learn with Pip</h2>" + button("learn:list", "Browse private lessons") + "</section>" : ""}
   <h2>Free practice</h2>${drills.map((d) => button("drill:" + d.id, d.title + " · " + d.level + (p.practice[d.id] ? " · Review" : ""), "list")).join("")}`
   );
 }
@@ -689,6 +704,7 @@ function dismiss() {
   sheet.querySelector("video")?.pause();
   stop();
   stop = () => {};
+  lessonPlayer.reset();
   draft = undefined;
   remoteCopy = undefined;
   books = [];
@@ -972,6 +988,8 @@ async function action(key: string) {
   const [a, arg] = key.split(":"),
     i = Number(arg);
   if (!qa && ["profile", "clear", "confirm", "backup"].includes(a)) return;
+  if (a === "learn" && allLessons)
+    return lessonPlayer.go(arg, key.split(":")[2]);
   if (a === "acct") return account(arg, key.split(":")[2]);
   if (a === "guide")
     return panel(
@@ -1040,6 +1058,7 @@ async function action(key: string) {
     if (
       await change((s) => {
         delete s.studying;
+        delete s.lessons;
         Object.assign(s, blank(), { revision: s.revision });
       })
     ) {
@@ -1248,6 +1267,8 @@ document.addEventListener("submit", (e) => {
   e.preventDefault();
   const f = e.target as HTMLFormElement;
   const values = [...f.querySelectorAll("input")].map((x) => x.value);
+  if (f.id === "pipTry" && allLessons)
+    void lessonPlayer.submit(values).catch(handle);
   if (f.id === "number") void respond(values[0]).catch(handle);
   if (f.id === "try") void tryDrill(String(Number(values[0]))).catch(handle);
   if (f.id === "recall") void checkRecall(values).catch(handle);
@@ -1279,6 +1300,7 @@ async function boot() {
     .then((r) => r.json())
     .then((v) => {
       enabled = v.r1 === true;
+      allLessons = v.series === true;
       lab = qa && v.lab === true;
       if ([1, 2].includes(page) && !playing && !dialog.open) render(false);
     })

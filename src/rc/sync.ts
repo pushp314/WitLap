@@ -30,7 +30,7 @@ export function verify(p: Profile) {
   check(new TextEncoder().encode(JSON.stringify(p)).length <= 262144);
   fields(
     p,
-    "schema revision history focus active practice memory guided studying",
+    "schema revision history focus active practice memory guided studying lessons",
   );
   validate(p);
   for (const l of [...p.history, ...(p.active ? [p.active] : [])]) {
@@ -95,6 +95,13 @@ export function merge(device: Profile, remote: Profile) {
     for (const k of Object.keys(r[name]))
       if (Object.hasOwn(out[name], k)) check(same(out[name][k], r[name][k]));
     Object.assign(out[name], r[name]);
+  }
+  if (r.lessons) {
+    out.lessons ??= {};
+    for (const [id, m] of Object.entries(r.lessons)) {
+      if (out.lessons[id]) check(m === out.lessons[id]);
+      else out.lessons[id] = m;
+    }
   }
   out.guided ||= r.guided;
   if (r.studying && !out.memory[r.studying.id]) {

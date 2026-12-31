@@ -674,3 +674,33 @@ article,
     scroll-behavior: auto !important;
   }
 }
+.pipStep {
+  display: block;
+  max-width: 100%;
+  margin: auto;
+  max-height: 45vh;
+  object-fit: contain;
+  border-radius: 18px;
+}
+.tokenGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));
+  gap: 8px;
+}
+.tableScroll {
+  overflow: auto;
+}
+.tableScroll :is(td, th) {
+  padding: 0.45rem;
+  border-bottom: 1px solid #ccc;
+  text-align: left;
+}
+#pipTry label {
+  display: block;
+  margin: 1rem auto;
+}
+#pipTry input {
+  display: block;
+  width: 100%;
+  margin: 0.4rem 0;
+}

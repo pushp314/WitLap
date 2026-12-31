@@ -63,6 +63,7 @@ export type Profile = {
   practice: Record<string, { correct: boolean | null; assisted: boolean }>;
   guided: boolean;
   memory: Record<string, Memory>;
+  lessons?: Record<string, "correct" | "revealed" | "tried" | "assisted">;
   studying?: { id: string; hidden: boolean; help: boolean };
 };
 export function blank(): Profile {
@@ -305,6 +306,19 @@ export function validate(p: Profile) {
         m.correct.length === (m.revealed ? 0 : 2 + Number(id[2]) * 2) &&
         m.correct.every((v) => typeof v === "boolean"),
     );
+  if (Object.hasOwn(p, "lessons")) {
+    ensure(
+      !!p.lessons &&
+        typeof p.lessons === "object" &&
+        !Array.isArray(p.lessons) &&
+        Object.keys(p.lessons).length <= 51,
+    );
+    for (const [id, m] of Object.entries(p.lessons))
+      ensure(
+        /^(?:(?:R[1-4]|G[12]|A[1-6]|C[1-3])[1-3]|X[1-6])$/.test(id) &&
+          ["correct", "revealed", "tried", "assisted"].includes(m),
+      );
+  }
   if (p.studying)
     ensure(
       /^R1[123]$/.test(p.studying.id) &&

@@ -8,6 +8,7 @@ type Env = Parameters<typeof original.fetch>[1] & {
   V5_TICKET?: string;
   V5_PUBLISHABLE?: string;
   PIP_R1?: string;
+  PIP_SERIES?: string;
   SHADOW_LAB?: string;
 };
 const security = {
@@ -72,12 +73,21 @@ export default {
       if (!key || !/^sb_publishable_[\w-]+$/.test(key)) return reply(null, 503);
       return reply(req.method === "HEAD" ? null : JSON.stringify({ key }));
     }
-    const r1 = env.PIP_R1 === "true" && Object.keys(lesson).length > 0;
+    const r1 =
+      env.PIP_R1 === "true" && Object.hasOwn(lesson, "/v5/ps01.2/lesson.json");
+    const series =
+      ["127.0.0.1", "localhost"].includes(u.hostname) &&
+      env.PIP_SERIES === "true" &&
+      Object.hasOwn(lesson, "/v5/series/index.json");
     if (path === "/v5/features")
       return reply(
         req.method === "HEAD"
           ? null
-          : JSON.stringify({ r1, lab: env.SHADOW_LAB === "true" }),
+          : JSON.stringify({
+              r1,
+              lab: env.SHADOW_LAB === "true",
+              ...(series ? { series: true } : {}),
+            }),
       );
     if (path === "/v5/today") {
       if (!env.V5_TICKET || !env.V5_PUBLISHABLE?.startsWith("sb_publishable_"))
@@ -114,7 +124,11 @@ export default {
         u.search ? "private, no-store" : "private, no-cache",
       );
     }
-    if (r1 && Object.hasOwn(lesson, path)) {
+    if (
+      ((r1 && path.startsWith("/v5/ps01.2/")) ||
+        (series && path.startsWith("/v5/series/"))) &&
+      Object.hasOwn(lesson, path)
+    ) {
       const [type, b64] = lesson[path],
         bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
       const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") || "");

@@ -56,9 +56,11 @@ shell["/v5/sw.js"] = [
   "text/javascript; charset=utf-8",
   source("sw.js").replace("__REV__", stamp),
 ];
-const lesson = process.argv.includes("--with-private-r1")
-  ? JSON.parse(fs.readFileSync(dir + "/lesson.json", "utf8"))
-  : {};
+const lesson = process.argv.includes("--with-private-pip")
+  ? JSON.parse(fs.readFileSync(dir + "/series.json", "utf8"))
+  : process.argv.includes("--with-private-r1")
+    ? JSON.parse(fs.readFileSync(dir + "/lesson.json", "utf8"))
+    : {};
 fs.writeFileSync(
   dir + "/files.js",
   "export const shell=" +
@@ -77,4 +79,4 @@ if (
 )
   throw Error("Isolation check failed");
 fs.writeFileSync(dir + "/stage.mjs", js);
-console.log("V5 shell", stamp, "R1 assets", Object.keys(lesson).length);
+console.log("V5 shell", stamp, "private assets", Object.keys(lesson).length);
