@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { build } from "esbuild";
@@ -43,6 +44,10 @@ const shell = {
     }),
   ],
 };
+shell["/v5/connect.js"] = [
+  "text/javascript; charset=utf-8",
+  await bundle("src/rc/connect.ts"),
+];
 const stamp = createHash("sha256")
   .update(JSON.stringify(shell) + source("sw.js"))
   .digest("hex")
@@ -57,7 +62,9 @@ const lesson = process.argv.includes("--with-private-r1")
 fs.writeFileSync(
   dir + "/files.js",
   "export const shell=" +
-    JSON.stringify(shell) +
+    JSON.stringify(
+      gzipSync(JSON.stringify(shell), { level: 9 }).toString("base64"),
+    ) +
     ",lesson=" +
     JSON.stringify(lesson) +
     ";",

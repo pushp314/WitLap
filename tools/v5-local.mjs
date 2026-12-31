@@ -62,7 +62,12 @@ http
         result.status,
         Object.fromEntries(result.headers.entries()),
       );
-      res.end(Buffer.from(await result.arrayBuffer()));
+      const bytes = Buffer.from(await result.arrayBuffer());
+      res.end(
+        !process.argv.includes("--rc") && req.url === "/v5/"
+          ? bytes.toString().replace("<html ", "<html data-qa ")
+          : bytes,
+      );
     } catch {
       res.writeHead(500);
       res.end();

@@ -54,8 +54,14 @@ const date = (d: string) =>
   });
 const image = (name: string) => `<img class="pip" src="/${name}.webp" alt="">`;
 const nav = ["Daily Lap", "Practice", "Progress", "Library"];
-const vault = new Vault();
-let user = "A",
+import { merge, verify, trends } from "../rc/sync.ts";
+import { archive } from "../rc/archive.ts";
+import type { Connection, Book } from "../rc/connect.ts";
+const qa =
+  location.pathname === "/v5/qa/" ||
+  document.documentElement.hasAttribute("data-qa");
+const vault = new Vault(qa ? undefined : "witlap-rc1-device-1");
+let user = qa ? "A" : "guest",
   p = blank(),
   packet: Packet | undefined,
   page = 0,
@@ -173,7 +179,7 @@ function home() {
     `<section class="panel"><h2>Five questions. Your call.</h2><p>Think first. On two questions, Pip will offer a second opinion. It can be wrong.</p>
     <div class="pills">${["Numbers", "Reading", "Logic", "Rates"].map(tag).join("")}</div>
     ${packet ? cta("start", "Start my lap") : error ? `<p role="status">${safe(error)}</p>${button("retry", "Try again")}` : '<div class="skeleton" aria-label="Getting today’s lap"></div>'}
-    </section>${button("page:1", "Explore free practice", "quiet")}${p.history.length ? button("report:0", "View last report") : ""}`
+    </section>${!qa && !p.history.length ? button("guide", "How does it work?") : ""}${button("page:1", "Explore free practice", "quiet")}${p.history.length ? button("report:0", "View last report") : ""}`
   );
 }
 const position = (l: Lap) => l.lines.length - (l.phase === "review" ? 1 : 0);
@@ -286,7 +292,8 @@ function journey() {
   const overview =
     hero("My Journey", "Progress", "winner") +
     `<h2>Saved laps</h2>${p.history.map((l, i) => button("report:" + i, date(l.packet.date) + " · " + facts(l).final + "/5", "list")).join("") || "<p>Complete your first lap to see a report.</p>"}`;
-  if (!lab) return overview + button("page:1", "Explore free practice");
+  if (!lab)
+    return overview + routeCard() + button("page:1", "Explore free practice");
   return (
     overview +
     `<section class="panel">${badge("Synthetic practice lab")}<h2>Try a sample history</h2>
@@ -297,7 +304,344 @@ function journey() {
     ${button("page:1", "All free exercises", "quiet")}</section>`
   );
 }
+let accountId = "",
+  connection: Promise<Connection> | undefined,
+  books: Book[] = [],
+  draft:
+    | {
+        owner: string;
+        revision: number;
+        version: string | null;
+        state: Profile;
+        guest: boolean;
+      }
+    | undefined,
+  remoteCopy: Profile | undefined;
+function client() {
+  const path = "/v5/connect.js";
+  return (connection ??= import(path)
+    .then((m: typeof import("../rc/connect.ts")) => m.connect())
+    .catch((e) => {
+      connection = undefined;
+      throw e;
+    }));
+}
+function accounts() {
+  return (
+    hero(
+      accountId ? "Your account" : "Your space",
+      accountId ? "Signed in" : "Guest · This browser",
+      "reader",
+    ) +
+    '<section class="panel"><h2>' +
+    (accountId ? "Recovery & books" : "Keep your place") +
+    "</h2>" +
+    (accountId
+      ? "<p>Your account and guest progress are separate. Only a confirmed backup sends synthetic practice to this account. Sign out before sharing this device.</p>" +
+        cta("acct:sync", "Compare backup") +
+        button("acct:guest", "Bring in guest progress") +
+        button("acct:books", "My books") +
+        button("acct:logout", "Sign out of this tab", "quiet")
+      : "<p>Play without an account. Your progress stays on this browser. Sign in to use a separate account space, private books and optional backup.</p>" +
+        cta("acct:signin", "Sign in with Google") +
+        button("acct:restore", "Reconnect session", "quiet") +
+        button("acct:archive", "Earlier results on this device")) +
+    button("export", "Download progress") +
+    "</section>" +
+    '<h2>Explore WitLap</h2><p>Earlier reports, saved practice and Focus rounds keep their original format.</p><a href="/#stats" class="button">Original reports & PDFs</a><a href="/#library" class="button">Original practice paths</a><a href="/#notes" class="button">Research notes</a>'
+  );
+}
+function routeCard() {
+  if (!p.history.length) return "";
+  const rows = trends(p).filter((x) => x.n),
+    suggestion = rows.find((x) => x.offer === "Gentle" && x.drill);
+  return (
+    '<section class="panel">' +
+    badge("First answers") +
+    (rows.length
+      ? rows
+          .map(
+            (x) =>
+              "<p><strong>" +
+              safe(x.skill) +
+              "</strong> · " +
+              x.correct +
+              " of " +
+              x.n +
+              " correct</p>",
+          )
+          .join("") +
+        "<p>Up to five distinct Core problems per skill. Help, rereads and recognised repeats stay out.</p>"
+      : "<p>No eligible Core answers yet. You can practise any skill.</p>") +
+    (suggestion
+      ? "<p>Try a gentler " +
+        suggestion.skill +
+        " exercise after recent misses. Your score stays the same.</p>" +
+        cta("drill:" + suggestion.drill!.id, suggestion.drill!.title)
+      : "") +
+    "</section>"
+  );
+}
+let networkBusy = false;
+async function account(op: string, num?: string) {
+  if (qa || networkBusy) return;
+  if (op === "signin") {
+    panel(
+      '<h2>Use a Google account</h2><p>Internal testing only. Use a test account and synthetic answers. Google and Supabase handle sign-in. Your guest lap stays here.</p><label class="consent"><input type="checkbox" id="adult"> I’m 18 or older and agree to sign in.</label>' +
+        cta("acct:login", "Continue with Google") +
+        button("close", "Stay a guest"),
+    );
+    return;
+  }
+  if (op === "archive" && !accountId) {
+    try {
+      const rows = archive(localStorage);
+      panel(
+        "<h2>Earlier results</h2>" +
+          (rows
+            .map(
+              (h: {
+                day: number;
+                first: number;
+                final: number;
+                focus: boolean;
+                details: boolean;
+              }) =>
+                "<p>" +
+                date(new Date(h.day * 86400000).toISOString().slice(0, 10)) +
+                "<br>First " +
+                h.first +
+                "/5 · Final " +
+                h.final +
+                "/5" +
+                (h.focus ? " · Focus saved" : "") +
+                (h.details ? "" : " · Summary only") +
+                "</p>",
+            )
+            .join("") || "<p>No earlier reports on this browser.</p>") +
+          '<a class="button" href="/#stats">Open original reports</a>',
+      );
+    } catch {
+      out("Earlier results could not be read. The original copy is unchanged.");
+    }
+    return;
+  }
+  if (op === "login" && !$<HTMLInputElement>("#adult")?.checked) {
+    const box = $<HTMLInputElement>("#adult");
+    if (box) {
+      box.required = true;
+      box.reportValidity();
+    }
+    return;
+  }
+  if (op === "remote" && accountId && remoteCopy) {
+    exportCopy(remoteCopy);
+    return;
+  }
+  networkBusy = true;
+  try {
+    if (op === "logout") {
+      try {
+        await (await client()).logout();
+      } finally {
+        for (const k of [
+          "witlap-rc1-auth",
+          "witlap-rc1-auth-start",
+          "witlap-rc1-auth-code-verifier",
+          "witlap-rc1-auth-user",
+        ])
+          sessionStorage.removeItem(k);
+        location.replace("/v5/");
+      }
+      return;
+    }
+    if (vault.blocked || invalid) throw Error("storage");
+    if (op === "login" && !accountId) {
+      await (await client()).login();
+      return;
+    }
+    if (op === "restore" && !accountId) {
+      await (await client()).resume(null);
+      location.reload();
+      return;
+    }
+    if (!accountId) return;
+    const id = accountId,
+      rev = p.revision;
+    const show = (html: string) => {
+      if (id === accountId && rev === p.revision && page === 3) panel(html);
+    };
+    if (op === "books") {
+      const list = await (await client()).shelf(id);
+      if (
+        !Array.isArray(list) ||
+        !list.every(
+          (b) =>
+            /^[a-z0-9-]{1,80}$/.test(b.slug) &&
+            Number.isSafeInteger(b.total) &&
+            b.total > 0 &&
+            Number.isSafeInteger(b.edition) &&
+            typeof b.title === "string",
+        )
+      )
+        throw Error();
+      books = list;
+      show(
+        "<h2>My books</h2>" +
+          (books
+            .map((b, i) =>
+              button(
+                "acct:book:" + i + "-1",
+                b.title + " · Edition " + b.edition,
+              ),
+            )
+            .join("") || "<p>No editions available for this account.</p>"),
+      );
+      return;
+    }
+    if (op === "book") {
+      const [index, n] = (num || "").split("-").map(Number),
+        b = books[index];
+      if (!b || !Number.isInteger(n) || n < 1 || n > b.total) return;
+      const data = await (await client()).page(id, b.slug, n);
+      if (data.total !== b.total || typeof data.body !== "string")
+        throw Error();
+      const turn = (n: number, label: string) =>
+        button("acct:book:" + index + "-" + n, label);
+      show(
+        "<h2>" +
+          safe(b.title) +
+          "</h2>" +
+          badge("Edition " + b.edition + " · " + n + " / " + b.total) +
+          '<article class="readerText">' +
+          safe(data.body) +
+          '</article><div class="pair">' +
+          (n > 1 ? turn(n - 1, "Previous") : "") +
+          (n < b.total ? turn(n + 1, "Next page") : "") +
+          "</div>" +
+          button("acct:books", "Back to books"),
+      );
+      return;
+    }
+    if (op === "sync" || op === "guest") {
+      draft = undefined;
+      remoteCopy = undefined;
+      const guest = op === "guest";
+      const r = guest
+        ? { state: await vault.read("guest"), version: null }
+        : await (await client()).read(id);
+      if (rev !== p.revision || page !== 3) return;
+      const source = r ? verify(r.state) : blank();
+      remoteCopy = source;
+      const state = merge(p, source);
+      draft = {
+        owner: id,
+        revision: rev,
+        version: r?.version ?? null,
+        state,
+        guest,
+      };
+      const counts = (s: Profile) =>
+        s.history.length +
+        " laps · " +
+        s.focus.length +
+        " Focus rounds" +
+        (s.active ? " · In progress" : "");
+      show(
+        "<h2>" +
+          (guest ? "Copy guest results?" : "Review changes") +
+          "</h2><p>Account on device · " +
+          counts(p) +
+          "</p><p>" +
+          (guest ? "Guest" : "Cloud") +
+          " · " +
+          counts(source) +
+          "</p><p>Combined · " +
+          counts(state) +
+          "</p><p>Includes answers, unscored practice and saved progress. " +
+          (guest
+            ? "Your guest copy stays on this device."
+            : "Choose where to save the combined copy. Your other copy will stay as it is.") +
+          "</p>" +
+          cta("acct:apply", "Combine on this device") +
+          (guest ? "" : button("acct:save", "Save combined cloud copy")) +
+          button("close", "Cancel"),
+      );
+      return;
+    }
+    if ((op === "apply" || op === "save") && draft) {
+      const d = draft;
+      draft = undefined;
+      if (d.owner !== id || d.revision !== rev) throw Error("stale");
+      if (op === "apply") {
+        if (!(await change((x) => Object.assign(x, d.state)))) return;
+        showDone(
+          vault.blocked
+            ? "Combined for this tab only. Download before closing."
+            : "Combined on this device.",
+        );
+        render(false);
+      } else if (!d.guest) {
+        if ((await vault.read(user)).revision !== rev) throw Error("stale");
+        const ack = await (await client()).save(id, d.state, d.version);
+        if (!ack.version || ack.version === d.version) throw Error("stale");
+        show(
+          "<h2>Backup saved</h2><p>Device progress is unchanged.</p>" +
+            button("close", "Done"),
+        );
+      }
+    }
+  } catch (e) {
+    draft = undefined;
+    const code = (e as Error).message;
+    const msg =
+      code === "stale"
+        ? "A newer copy exists. Compare again before saving."
+        : remoteCopy && ["sync", "guest"].includes(op)
+          ? "These histories differ or exceed the backup limit. Both originals are preserved."
+          : code === "storage"
+            ? "Reload saved progress before connecting."
+            : "Couldn’t verify access. Check your connection or sign in again.";
+    if (page === 3)
+      panel(
+        "<h2>Couldn’t continue</h2><p>" +
+          msg +
+          "</p>" +
+          (remoteCopy && accountId
+            ? button("acct:remote", "Download other copy")
+            : "") +
+          button("close", "Done"),
+      );
+  } finally {
+    networkBusy = false;
+  }
+}
+function showDone(value: string) {
+  panel("<h2>" + safe(value) + "</h2>" + button("close", "Done"));
+}
+async function recover() {
+  const params = new URLSearchParams(location.search),
+    code = params.get("code"),
+    cancel = params.has("error") || location.hash.includes("error=");
+  if (location.search || location.hash) history.replaceState(null, "", "/v5/");
+  if (cancel) {
+    out("Sign-in cancelled. Guest progress is still here.");
+    return;
+  }
+  try {
+    if (code || sessionStorage.getItem("witlap-rc1-auth")) {
+      accountId = await (await client()).resume(code);
+      user = "account:" + accountId;
+    }
+  } catch {
+    out(
+      "Couldn’t confirm your session. Guest mode is active. Reconnect in Library.",
+    );
+  }
+}
+
 function library() {
+  if (!qa) return accounts();
   return (
     hero("Your space", "Private preview", "reader") +
     `<section class="panel"><h2>Demo profile ${user}</h2><p>Two separate practice profiles share today’s five questions. Your choices stay on this device. Keep this preview for internal tests only.</p>
@@ -318,7 +662,7 @@ function render(focus = true) {
     .forEach((b, i) =>
       b.setAttribute("aria-current", page === i ? "page" : "false"),
     );
-  $("#who").textContent = "Demo " + user;
+  $("#who").textContent = qa ? "Demo " + user : accountId ? "Account" : "Guest";
   if (focus) {
     window.scrollTo(0, 0);
     board.focus({ preventScroll: true });
@@ -345,6 +689,9 @@ function dismiss() {
   sheet.querySelector("video")?.pause();
   stop();
   stop = () => {};
+  draft = undefined;
+  remoteCopy = undefined;
+  books = [];
   sheet.replaceChildren();
   dialog.close();
   focusBusy = false;
@@ -602,10 +949,10 @@ async function checkRecall(input: string[] | null) {
     ${n < 3 ? button("study:" + n, "Choose " + lesson!.items[n].key.length + " stops") : ""}${button("pip", "All routes")}${button("close", "Done")}`,
   );
 }
-function exportCopy() {
+function exportCopy(copy = p) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
-    new Blob([JSON.stringify(p)], { type: "application/json" }),
+    new Blob([JSON.stringify(copy)], { type: "application/json" }),
   );
   a.download = "witlap-synthetic.json";
   a.click();
@@ -624,6 +971,13 @@ async function action(key: string) {
   if (working) return;
   const [a, arg] = key.split(":"),
     i = Number(arg);
+  if (!qa && ["profile", "clear", "confirm", "backup"].includes(a)) return;
+  if (a === "acct") return account(arg, key.split(":")[2]);
+  if (a === "guide")
+    return panel(
+      "<h2>How a lap works</h2><ol><li>Make your own choice first. It stays in your report.</li><li>On two questions, decide whether to trust Pip.</li><li>Review your reasoning and choose an optional exercise.</li></ol><p>Stop after any answer and resume on this device. Everyone gets the same five questions today.</p>" +
+        cta("close", "Got it"),
+    );
   if (a === "close") {
     close();
     return;
@@ -909,9 +1263,10 @@ document.addEventListener("change", (e) => {
 async function boot() {
   history.replaceState(null, "", location.href);
   try {
-    if (sessionStorage.getItem("witlap-demo") === "B") user = "B";
+    if (qa && sessionStorage.getItem("witlap-demo") === "B") user = "B";
   } catch {}
   try {
+    if (!qa) await recover();
     await vault.open();
     await readProfile();
   } catch {
@@ -924,7 +1279,7 @@ async function boot() {
     .then((r) => r.json())
     .then((v) => {
       enabled = v.r1 === true;
-      lab = v.lab === true;
+      lab = qa && v.lab === true;
       if ([1, 2].includes(page) && !playing && !dialog.open) render(false);
     })
     .catch(() => {});
@@ -937,4 +1292,7 @@ async function boot() {
     if (!document.hidden && (!packet || packet.date !== ist())) void refresh();
   });
 }
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted && accountId) location.reload();
+});
 void boot();

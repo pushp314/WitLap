@@ -12,7 +12,7 @@ type Env = Parameters<typeof original.fetch>[1] & {
 };
 const security = {
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' blob:; connect-src 'self'; worker-src 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' blob:; connect-src 'self' https://ngyqmqecdmkygsajvvia.supabase.co; worker-src 'self'",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Robots-Tag": "noindex, nofollow, noarchive",
@@ -30,6 +30,17 @@ function reply(
     headers: { ...security, "Content-Type": type, "Cache-Control": cache },
   });
 }
+let decoded: Record<string, [string, string]> | undefined;
+async function unwrap() {
+  if (!decoded) {
+    const bytes = Uint8Array.from(atob(shell), (c) => c.charCodeAt(0));
+    const stream = new Blob([bytes])
+      .stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    decoded = await new Response(stream).json();
+  }
+  return decoded!;
+}
 const route =
   "https://ngyqmqecdmkygsajvvia.supabase.co/rest/v1/rpc/witlap_v5_today";
 export default {
@@ -45,7 +56,22 @@ export default {
       return reply(null, 404);
     if (!["GET", "HEAD"].includes(req.method)) return reply(null, 405);
     if (path === "/v5") return Response.redirect(u.origin + "/v5/", 302);
-    if (u.search) return reply(null, 400);
+    if (
+      u.search &&
+      (path !== "/v5/" ||
+        u.search.length > 2048 ||
+        ![...u.searchParams.keys()].every(
+          (k) =>
+            ["code", "error", "error_code", "error_description"].includes(k) &&
+            u.searchParams.getAll(k).length === 1,
+        ))
+    )
+      return reply(null, 400);
+    if (path === "/v5/config") {
+      const key = env.V5_PUBLISHABLE;
+      if (!key || !/^sb_publishable_[\w-]+$/.test(key)) return reply(null, 503);
+      return reply(req.method === "HEAD" ? null : JSON.stringify({ key }));
+    }
     const r1 = env.PIP_R1 === "true" && Object.keys(lesson).length > 0;
     if (path === "/v5/features")
       return reply(
@@ -77,13 +103,15 @@ export default {
         return reply(null, 503);
       }
     }
-    if (Object.hasOwn(shell, path)) {
-      const [type, value] = shell[path];
+    const files = await unwrap(),
+      file = path === "/v5/qa/" ? "/v5/" : path;
+    if (Object.hasOwn(files, file)) {
+      const [type, value] = files[file];
       return reply(
         req.method === "HEAD" ? null : value,
         200,
         type,
-        "private, no-cache",
+        u.search ? "private, no-store" : "private, no-cache",
       );
     }
     if (r1 && Object.hasOwn(lesson, path)) {

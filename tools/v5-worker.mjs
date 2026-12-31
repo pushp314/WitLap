@@ -65,6 +65,21 @@ for (const path of [
     /sb_publishable_|test-only|V5_TICKET|SIM-Q-AA|\.supabase\.co/,
   );
 }
+assert.equal((await get("/v5/qa/")).status, 200);
+assert.equal(
+  (await get("/v5/?code=dummy")).headers.get("cache-control"),
+  "private, no-store",
+);
+assert.equal((await get("/v5/?code=a&code=b")).status, 400);
+assert.equal((await get("/v5/?next=unexpected")).status, 400);
+assert.equal(
+  (await get("/v5/config", {}, { ...env, V5_PUBLISHABLE: "invalid" })).status,
+  503,
+);
+assert.deepEqual(await (await get("/v5/config")).json(), {
+  key: env.V5_PUBLISHABLE,
+});
+assert.equal((await get("/v5/connect.js")).status, 200);
 assert.equal(calls, 0);
 const today = await get("/v5/today", {
   headers: {
