@@ -1,6 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { dayPacket, workshop } from "./content/week.mjs";
 const db = new PGlite();
 const first = "20000000-0000-4000-8000-000000000001",
   second = first.slice(0, -1) + "2";
@@ -26,7 +27,9 @@ const state = {
   memory: {},
   guided: false,
 };
-const migration = readFileSync("supabase/staging/rc1.sql", "utf8");
+const migration =
+  readFileSync("supabase/staging/rc1.sql", "utf8") +
+  readFileSync("supabase/staging/rc1_exact.sql", "utf8");
 try {
   await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;
 create schema auth;create table auth.users(id uuid primary key);grant usage on schema auth to authenticated;
@@ -74,9 +77,19 @@ insert into auth.users values ('${first}'),('${second}');`);
     /permission denied/,
   );
   await role(first);
+  const packet = dayPacket(workshop("2026-12-31"));
+  const round = {
+    packet,
+    phase: "advice",
+    locked: "A",
+    lines: [],
+    reread: false,
+    help: false,
+  };
   const locked = {
     ...state,
-    active: { packet: { id: "dummy" }, locked: "A", lines: [] },
+    active: round,
+    practice: { P1: { correct: null, assisted: true } },
   };
   const saved = await sync("save", initial.version, locked);
   await assert.rejects(sync("save", initial.version, locked), /conflict/);
@@ -89,10 +102,42 @@ insert into auth.users values ('${first}'),('${second}');`);
   );
   const completed = {
     ...state,
-    history: [{ packet: { id: "dummy" }, lines: [{ first: "A", final: "B" }] }],
-    focus: [{ day: 1 }],
+    history: [
+      {
+        ...round,
+        locked: "",
+        phase: "done",
+        lines: packet.cards.map((c) => ({
+          first: c.key,
+          final: c.key,
+          help: false,
+          reread: false,
+        })),
+      },
+    ],
+    focus: [{ day: 1, a: { hit: 22, extra: 1 }, b: { hit: 24, extra: 0 } }],
+    practice: { P1: { correct: true, assisted: true } },
   };
+  await assert.rejects(
+    sync("save", saved.version, {
+      ...completed,
+      practice: { P1: { correct: true, assisted: false } },
+    }),
+    /conflict/,
+  );
   const done = await sync("save", saved.version, completed);
+  const altered = structuredClone(completed);
+  altered.history[0].lines.reverse();
+  await assert.rejects(
+    sync("save", done.version, altered),
+    /exact result conflict/,
+  );
+  for (const bad of [
+    { ...completed, focus: [...completed.focus, ...completed.focus] },
+    { ...completed, active: round },
+    { ...completed, focus: [{ day: 9 }] },
+  ])
+    await assert.rejects(sync("save", done.version, bad));
   for (const doc of [
     { ...completed, history: [] },
     { ...completed, focus: [] },

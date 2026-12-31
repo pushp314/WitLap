@@ -36,7 +36,9 @@ const env = {
   ASSETS: {
     async fetch(req) {
       const path = new URL(req.url).pathname,
-        base = resolve("dist-staging");
+        base = resolve(
+          process.argv.includes("--guest-assets") ? "dist" : "dist-staging",
+        );
       const file = resolve(base, "." + (path === "/" ? "/index.html" : path));
       if (!file.startsWith(base + "/") || !existsSync(file))
         return new Response("Missing", { status: 404 });

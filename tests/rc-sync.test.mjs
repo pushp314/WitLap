@@ -66,3 +66,19 @@ test("legacy scores remain literal and missing detail remains unknown", () => {
   source.history[0].final = 7;
   assert.throws(view);
 });
+test("partial practice accepts completion and protects assistance and lesson marks", () => {
+  const a = blank(),
+    b = blank();
+  a.practice.P1 = { correct: null, assisted: true };
+  b.practice.P1 = { correct: true, assisted: true };
+  assert.deepEqual(merge(a, b).practice, b.practice);
+  assert.deepEqual(merge(b, a).practice, b.practice);
+  b.practice.P1.assisted = false;
+  assert.throws(() => merge(a, b));
+  b.practice.P1.assisted = true;
+  a.lessons = { R11: "revealed" };
+  b.lessons = { R11: "correct" };
+  assert.throws(() => merge(a, b));
+  b.lessons = { Y5: "correct" };
+  assert.throws(() => verify(b));
+});

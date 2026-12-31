@@ -91,10 +91,25 @@ export function merge(device: Profile, remote: Profile) {
     else out.focus.push(f);
   }
   out.focus.sort((a, b) => b.day - a.day);
-  for (const name of ["practice", "memory"] as const) {
-    for (const k of Object.keys(r[name]))
-      if (Object.hasOwn(out[name], k)) check(same(out[name][k], r[name][k]));
-    Object.assign(out[name], r[name]);
+  for (const [k, m] of Object.entries(r.memory)) {
+    if (out.memory[k]) check(same(out.memory[k], m));
+    else out.memory[k] = m;
+  }
+  for (const [k, m] of Object.entries(r.practice)) {
+    const prev = out.practice[k];
+    if (!prev) {
+      out.practice[k] = m;
+      continue;
+    }
+    if (m.correct !== null && prev.correct !== null) check(same(prev, m));
+    else if (m.correct === null && prev.correct === null)
+      prev.assisted ||= m.assisted;
+    else {
+      const complete = prev.correct === null ? m : prev,
+        partial = prev.correct === null ? prev : m;
+      check(!partial.assisted || complete.assisted);
+      out.practice[k] = complete;
+    }
   }
   if (r.lessons) {
     out.lessons ??= {};

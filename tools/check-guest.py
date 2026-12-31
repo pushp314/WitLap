@@ -172,7 +172,9 @@ def other_tab(page, dirty):
 
 def embedded(page):
     url = page.url
-    page.goto("about:blank")
+    # Use a same-origin local harness. An opaque parent can block frame storage.
+    page.route(url+"fixture-host",lambda r:r.fulfill(content_type="text/html",body="<main></main>"))
+    page.goto(url+"fixture-host")
     page.set_content(f'<body style="margin:0;background:black"><iframe style="border:0;width:100%;height:100vh" src="{url}"></iframe>')
     frame = page.frames[1]
     frame.evaluate("window.fault = 'full'")

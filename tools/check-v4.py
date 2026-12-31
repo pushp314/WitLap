@@ -139,8 +139,15 @@ with sync_playwright() as pw,TemporaryDirectory() as tmp:
             p.close()
     server.shutdown()
     env={**os.environ,'VITE_SUPABASE_URL':'https://stub.supabase.co','VITE_SUPABASE_PUBLISHABLE_KEY':'sb_publishable_fixture'}
-    subprocess.run(['node_modules/.bin/vite','build','--outDir',tmp,'--logLevel','error'],env=env,check=True)
-    srv,url=serve(tmp)
+    # The Vite closeBundle plugin resolves the output relative to cwd.
+    # Keep the stub build and header replacement in their own temporary root.
+    for name in ('node_modules','public','src','index.html','vite.config.ts','tsconfig.json','package.json'):
+        import shutil
+        if name=='node_modules':(Path(tmp)/name).symlink_to(Path(name).resolve())
+        elif Path(name).is_dir():shutil.copytree(name,Path(tmp)/name)
+        else:shutil.copyfile(name,Path(tmp)/name)
+    subprocess.run(['node_modules/.bin/vite','build','--mode','test','--logLevel','error'],cwd=tmp,env=env,check=True)
+    srv,url=serve(str(Path(tmp)/'dist'))
     reader(b.new_page(service_workers='block'),url)
     srv.shutdown()
     b.close()
