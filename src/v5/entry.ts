@@ -252,11 +252,11 @@ function question(l: Lap) {
   }
   return heading + body;
 }
-function breakdown(l: Lap) {
+function breakdown(l: Lap, suggestion = "") {
   const f = facts(l);
   return `<div class="scores"><div><b>${f.initial}/5</b>First try</div><div><b>${f.final}/5</b>Final</div></div>
     <p>${f.changed.length} changed · ${f.gained.length} gained · ${f.lost.length} lost</p>
-    <div class="skills">${Object.entries(f.bySkill)
+    ${suggestion}<div class="skills">${Object.entries(f.bySkill)
       .map(([k, v]) => `<div><span>${k}</span><b>${v.join("/")}</b></div>`)
       .join("")}</div>`;
 }
@@ -265,11 +265,13 @@ function finish(l: Lap) {
     i = p.history.indexOf(l);
   return (
     hero("Lap complete", date(l.packet.date), "winner") +
-    breakdown(l) +
-    `<section class="panel">${badge(n?.review ? "Review" : n?.drill.id === "S" ? "Optional challenge" : "Suggested practice")}
+    breakdown(
+      l,
+      `<section class="panel suggestion">${badge(n?.review ? "Review" : n?.drill.id === "S" ? "Optional challenge" : "Suggested practice")}
     ${n ? `<p>${n.drill.skill} · ${n.drill.level} · Unscored</p>` : "<p>Pick a skill to try at your own pace.</p>"}
-    ${cta(n ? "drill:" + n.drill.id : "page:1", n?.drill.title ?? "Choose free practice")}</section>
-    <div class="pair">${button("report:" + i, "View report")}${button("finish", "Finish here")}</div>
+    ${cta(n ? "drill:" + n.drill.id : "page:1", n?.drill.title ?? "Choose free practice")}</section>`,
+    ) +
+    `<div class="pair">${button("report:" + i, "View report")}${button("finish", "Finish here")}</div>
     ${button("share", "Preview sharing", "quiet")}`
   );
 }

@@ -815,3 +815,22 @@ dialog .x {
     border: 1px solid ButtonText;
   }
 }
+
+@media (max-height: 740px) {
+  main:has(.suggestion) .hero {
+    min-height: 68px;
+  }
+  main:has(.suggestion) .hero .pip {
+    max-height: 76px;
+    width: auto;
+  }
+  main:has(.suggestion) .scores div {
+    padding: 12px;
+  }
+  .suggestion p {
+    margin: 6px 0;
+  }
+  .suggestion .cta {
+    margin: 10px 0 0;
+  }
+}
