@@ -1,7 +1,6 @@
 import {
   advanceRatesSession,
   checkRatesEligibility,
-  createRatesSession,
   deriveRatesView,
   SYNTHETIC_RATES_MAPPINGS,
   type RatesAction,
@@ -51,7 +50,7 @@ export function hourLesson(h: Host) {
       ? "unavailable"
       : !v
         ? "new"
-        : v.stage !== "summary"
+        : v.paused || v.stage !== "summary"
           ? "resume"
           : v.canStartReview
             ? "due"
@@ -64,14 +63,56 @@ export function hourLesson(h: Host) {
     const support = [
       a.assisted ? "with help" : "",
       a.declaredGuess ? "marked as a guess" : "",
+      a.exposureStatus === "repeat" ? "already seen" : "",
+      a.exposureStatus === "unknown" ? "prior history unknown" : "",
     ]
       .filter(Boolean)
       .join(", ");
-    const first = a.independentEligible
-      ? a.independentSuccess
-        ? "Correct on your own"
-        : "Missed on your own"
-      : (a.firstCorrect ? "Correct" : "Missed") + ", " + support;
+    const first = !a.attempted
+      ? "Not tried yet"
+      : a.independentEligible
+        ? a.independentSuccess
+          ? "Correct on your own"
+          : "Missed on your own"
+        : (a.firstCorrect ? "Correct" : "Missed") +
+          (support ? ", " + support : ", practice only");
+    const excl = [
+      r.assistedAttempts ? r.assistedAttempts + " with help" : "",
+      r.declaredGuessAttempts ? r.declaredGuessAttempts + " guessed" : "",
+      r.repeatAttempts ? r.repeatAttempts + " repeat" : "",
+      r.unknownExposureAttempts
+        ? r.unknownExposureAttempts + " prior history unknown"
+        : "",
+    ].filter(Boolean);
+    const recallText = r.totalAttempts
+      ? (r.independentAttempts
+          ? r.independentSuccesses +
+            " of " +
+            r.independentAttempts +
+            " correct on your own"
+          : "No independent answers") +
+        (excl.length ? " · " + excl.join(", ") : "")
+      : "None yet";
+    const nextLine =
+      v.reviewAvailability === "paused"
+        ? "Lesson paused." +
+          (v.freshReviewsRemaining
+            ? v.due?.calendarDayReady
+              ? " Resume to try a new problem."
+              : " Next check · " + esc(v.due?.dueDateIst) + " (India time)."
+            : "")
+        : v.reviewAvailability === "fresh_available"
+          ? "A new problem is ready."
+          : v.reviewAvailability === "not_due"
+            ? "Next check · " + esc(v.due?.dueDateIst) + " (India time)"
+            : v.reviewAvailability === "unknown_exposure"
+              ? "Prior history is unknown, so no check counts as new. Voluntary practice stays available."
+              : v.reviewAvailability === "exhausted"
+                ? "You’ve tried every fresh check in this preview." +
+                  (v.canStartPracticeReview
+                    ? " Voluntary repeat practice is available."
+                    : "")
+                : "Next check updates once this step finishes.";
     return (
       '<dl class="hour-proof"><div><dt>Cart</dt><dd>Guided practice</dd></div><div><dt>Water tank</dt><dd>' +
       first +
@@ -81,24 +122,10 @@ export function hourLesson(h: Host) {
           : " · retried"
         : "") +
       "</dd></div><div><dt>Later checks</dt><dd>" +
-      (r.totalAttempts
-        ? (r.independentAttempts
-            ? r.independentSuccesses +
-              " of " +
-              r.independentAttempts +
-              " correct on your own"
-            : "No unaided answers") +
-          " · " +
-          (r.totalAttempts - r.independentAttempts) +
-          " with help or guessed"
-        : "None yet") +
+      recallText +
       "</dd></div></dl>" +
       "<p>" +
-      (v.freshReviewsRemaining
-        ? v.canStartReview
-          ? "A new problem is ready."
-          : "Next check · " + esc(v.due?.dueDateIst) + " (India time)"
-        : "You’ve tried every check in this preview.") +
+      nextLine +
       "</p>"
     );
   }
@@ -164,6 +191,8 @@ export function hourLesson(h: Host) {
       n * x.blockMinutes +
       " min</span></div>" +
       '<small id="time-note">' +
+      esc(x.scaleLabel) +
+      ". " +
       p.quantity +
       " " +
       esc(p.quantityUnit) +
@@ -206,15 +235,24 @@ export function hourLesson(h: Host) {
       a = v.firstAttempt,
       isCoach = p?.role === "coach",
       solved = v.solution;
+    const isRepeatReview =
+      p?.role === "review" && v.accessibleLabel.startsWith("Repeat");
+    const isUnknownReview =
+      p?.role === "review" &&
+      v.accessibleLabel.startsWith("Practice review (prior exposure unknown)");
     const tag =
       v.stage === "guess"
         ? "01 · Predict"
         : isCoach
           ? "02 · Build an hour"
           : p?.role === "application"
-            ? "03 · Try it alone"
+            ? "03 · Your turn"
             : p
-              ? "Recall · New problem"
+              ? isRepeatReview
+                ? "Practice · Repeat"
+                : isUnknownReview
+                  ? "Practice · History unknown"
+                  : "Recall · New problem"
               : "Your evidence";
     const top =
       '<div class="spread"><div class="tag">' +
@@ -228,8 +266,14 @@ export function hourLesson(h: Host) {
         top +
         '<h1>Scale to one hour</h1><section class="panel">' +
         evidence(v) +
-        "<small>Only first tries without hints, reveals or guesses count as independent. Results stay on this device.</small>" +
-        (v.canStartReview ? b("hour:review", "Try a new problem", "cta") : "") +
+        "<small>Only first tries without hints, reveals, guesses or repeat exposure count as independent. Results stay on this device.</small>" +
+        (v.paused
+          ? b("hour:resume", "Resume lesson", "cta")
+          : v.canStartReview
+            ? b("hour:review", "Try a new problem", "cta")
+            : v.canStartPracticeReview
+              ? b("hour:practice", "Practise a repeat (unscored)")
+              : "") +
         b("hour:exit", "Finish here") +
         "</section>"
       );
@@ -263,9 +307,11 @@ export function hourLesson(h: Host) {
     const missed = a && !a.correct && !v.retry;
     const title = a
       ? a.correct
-        ? "That works."
+        ? a.independentEligible
+          ? "You solved this question on your first try without hints."
+          : "Correct (practice only)."
         : v.retry?.correct
-          ? "You corrected it."
+          ? "You corrected this question after practice."
           : v.retry
             ? "Let’s work it through."
             : "Check the time."
@@ -273,7 +319,11 @@ export function hourLesson(h: Host) {
         ? "Build one hour."
         : p.role === "application"
           ? "A change of scene."
-          : "Try from memory.";
+          : isRepeatReview
+            ? "Voluntary repeat practice."
+            : isUnknownReview
+              ? "Practice check (unscored)."
+              : "Try from memory.";
     const idea =
       isCoach && !a
         ? pip(
@@ -310,13 +360,17 @@ export function hourLesson(h: Host) {
       ? '<p class="attempt">First answer · ' +
         esc(a.submitted) +
         " " +
-        esc(p.rateUnit) +
+        esc(p.inputUnit) +
         (a.correct ? " · correct" : " · missed") +
         (a.assisted ? " · with help" : "") +
         (a.declaredGuess ? " · guess" : "") +
+        (a.exposureStatus === "repeat" ? " · repeat" : "") +
+        (a.exposureStatus === "unknown" ? " · history unknown" : "") +
         (v.retry
           ? "<br>Retry · " +
             esc(v.retry.submitted) +
+            " " +
+            esc(p.inputUnit) +
             (v.retry.correct ? " · correct" : " · missed") +
             (v.retry.afterSolution ? " after solution" : "")
           : "") +
@@ -334,7 +388,7 @@ export function hourLesson(h: Host) {
         : "";
     const reflect =
       missed && !solved
-        ? '<details class="reflect"><summary>What did you try?</summary><details><summary>I used minutes as hours</summary><p>Divide minutes by 60 first. For example, 30 minutes is half an hour, so an hour covers twice as much.</p></details><details><summary>I scaled the wrong way</summary><p>Imagine the first minute. Each extra minute adds the same amount. Compare the original time with 60 before choosing an operation.</p></details><details><summary>Something else</summary><p>Write the units beside your numbers. What quantity would one equal block represent?</p></details></details>'
+        ? '<details class="reflect"><summary>What did you try?</summary><details><summary>I used minutes as hours</summary><p>Divide minutes by 60 first. For example, 30 minutes is half an hour, so an hour covers twice as much.</p></details><details><summary>I scaled the wrong way</summary><p>Imagine the first minute. Each extra minute adds the same amount. Compare the original time with 60 before choosing an operation.</p></details><details><summary>Not sure</summary><p>Break the starting time into equal blocks that also make 60 minutes, then find one block before scaling.</p></details><details><summary>Something else</summary><p>Write the units beside your numbers. What quantity would one equal block represent?</p></details></details>'
         : "";
     const notebook = isCoach
       ? '<details class="paper"><summary>Work it out on paper</summary><p>Draw six equal boxes. Share 60 km across them. Circle the boxes for one hour. What stays the same in each box?</p><small>Keep your notes on paper. Only submit the total.</small></details>'
@@ -344,7 +398,7 @@ export function hourLesson(h: Host) {
         ? '<form id="hour-answer"><label for="hour-value">' +
           (missed ? "Try again" : "Your answer") +
           " · " +
-          esc(p.rateUnit) +
+          esc(p.inputUnit) +
           '</label><input id="hour-value" name="value" required inputmode="numeric" pattern="[0-9]{1,6}" maxlength="6" autocomplete="off" placeholder="Whole number">' +
           (!a
             ? '<label class="guess"><input type="checkbox" name="guess"> I’m guessing</label>'
@@ -433,8 +487,10 @@ export function hourLesson(h: Host) {
     }
     const action = (): RatesAction => {
       const base = { atMs, expectedSeq: current!.seq };
+      if (op === "resume") return { ...base, type: "resume" };
       if (opening || op === "review")
         return { ...base, type: current!.paused ? "resume" : "start_review" };
+      if (op === "practice") return { ...base, type: "start_practice_review" };
       if (form) {
         const data = new FormData(form),
           value = String(data.get("value"));
@@ -448,8 +504,7 @@ export function hourLesson(h: Host) {
     };
     const result = current
       ? advanceRatesSession(current, action())
-      : createRatesSession({
-          owner,
+      : store.createSession({
           atMs,
           source: source ?? "standalone",
           allowSynthetic: true,
