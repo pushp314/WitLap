@@ -113,7 +113,7 @@ export async function release({ call, head, check, sha, source }) {
   }
   return { previous, active: candidate.id, sha };
 }
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const {
     CF_STAGING_TOKEN: token,
     CF_STAGING_ACCOUNT: id,

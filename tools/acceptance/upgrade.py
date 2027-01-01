@@ -1,4 +1,4 @@
-"""Usage: python upgrade.py <verified RC1 kit folder> <verified RC2 kit folder>."""
+"""Usage: python upgrade.py <verified baseline folder> <verified candidate folder>."""
 
 from contextlib import contextmanager
 from pathlib import Path
@@ -143,7 +143,7 @@ with sync_playwright() as pw:
         assert cached(p) == new
         resume(p)
     print(
-        "PASS RC1 -> RC2 -> RC1 -> RC2, one V5 cache, unrelated cache retained, offline restart and locked answer",
+        f"PASS {before.name} -> {after.name} -> {before.name} -> {after.name}, one V5 cache, unrelated cache retained, offline restart and locked answer",
         old,
         new,
     )

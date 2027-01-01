@@ -110,7 +110,54 @@ let practiceHelp = false,
   currentTask: Task | undefined,
   focusBusy = false;
 const focusDay = () => dayIndex(packet?.date || ist());
-const focusRecord = () => p.focus.find((x) => x.day === focusDay());
+// Only display the other tab's committed Focus result. Keep our revision and
+// unsynchronised answers intact so a subsequent write still checks for conflict.
+let observed: { owner: string; result: Profile["focus"][number] } | undefined;
+const focusRecord = () =>
+  p.focus.find((x) => x.day === focusDay()) ??
+  (observed?.owner === user && observed.result.day === focusDay()
+    ? observed.result
+    : undefined);
+const focusUpdates =
+  typeof BroadcastChannel === "function"
+    ? new BroadcastChannel("witlap-focus-changed")
+    : null;
+async function checkFocus() {
+  if (focusRecord() || vault.blocked || invalid || !vault.db) return true;
+  const owner = user,
+    day = focusDay(),
+    epoch = panelEpoch;
+  const latest = await vault.read(owner);
+  if (
+    user !== owner ||
+    day !== focusDay() ||
+    epoch !== panelEpoch ||
+    focusBusy ||
+    working
+  )
+    return false;
+  const result = latest.focus.find((x) => x.day === day);
+  if (result) {
+    observed = { owner, result };
+    render(false);
+  }
+  return true;
+}
+if (focusUpdates)
+  focusUpdates.onmessage = async () => {
+    if (page !== 1 || focusBusy || focusRecord()) return;
+    try {
+      if (
+        (await checkFocus()) &&
+        focusRecord() &&
+        dialog.open &&
+        sheet.querySelector('[data-a="warm"],.focusRun,[data-act="run"]')
+      )
+        focusPanel();
+    } catch {
+      // Advisory only. The timed start and commit always recheck the vault.
+    }
+  };
 const complete = () =>
   justCompleted
     ? p.history[0]
@@ -149,6 +196,7 @@ async function change(fn: (state: Profile) => void) {
   }
 }
 async function readProfile() {
+  observed = undefined;
   try {
     p = await vault.read(user);
   } catch (e) {
@@ -912,11 +960,23 @@ async function timed() {
   const day = focusDay();
   const begin = async () => {
     if (!dialog.open || focusRecord()) return;
-    const latest = await vault.read(user);
+    const owner = user,
+      epoch = panelEpoch;
+    const latest = await vault.read(owner);
     if (
-      latest.revision !== p.revision ||
-      latest.focus.some((f) => f.day === day)
+      !dialog.open ||
+      epoch !== panelEpoch ||
+      user !== owner ||
+      day !== focusDay()
     )
+      return;
+    const result = latest.focus.find((f) => f.day === day);
+    if (result) {
+      observed = { owner, result };
+      render(false);
+      return focusPanel();
+    }
+    if (latest.revision !== p.revision)
       return panel(
         "<p>This profile has changed.</p>" +
           button("reload", "Reload saved copy"),
@@ -926,6 +986,7 @@ async function timed() {
     await new Promise<void>((resolve) => {
       const cancel = runFocus(sheet, day, false, async (f) => {
         const saved = await change((s) => recordFocus(s, f));
+        if (saved && !vault.blocked) focusUpdates?.postMessage("refresh");
         if (saved && dialog.open) {
           focusBusy = false;
           focusPanel();
@@ -1315,6 +1376,11 @@ async function action(key: string) {
     return;
   }
   if (a === "try") return tryDrill(arg);
+  if (
+    ["focus", "rehearse", "warm", "practice"].includes(a) &&
+    !(await checkFocus())
+  )
+    return;
   if (a === "focus") {
     focusPanel();
     return;
@@ -1325,6 +1391,7 @@ async function action(key: string) {
     return;
   }
   if (a === "warm" || a === "practice") {
+    if (focusRecord()) return focusPanel();
     panel("");
     stop = runFocus(sheet, focusDay(), true, () => {});
     return;

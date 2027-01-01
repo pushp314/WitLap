@@ -25,6 +25,7 @@ if [ -n "${CHROMIUM:-}" ]; then
   python3 tools/rc-browser.py
   python3 tools/rc-offline.py
   python3 tools/rc3-browser.py
+  python3 tools/rc3-focus.py
   if [ -n "${AXE_JS:-}" ]; then python3 tools/rc2-a11y.py; fi
 else
   echo 'SKIP browser (set CHROMIUM and install Python Playwright)'

@@ -118,7 +118,8 @@ def check(d):
         return
     if id == "R12":
         test(
-            not set(d["delta"]) - {"public/.assetsignore"}
+            meta.get("stableEditsVerified") is True
+            and d["delta"] == ["public/.assetsignore", "src/config.ts"]
             and d["legacy"] == [404, "Legacy route stub"],
             "legacy delegation",
         )
@@ -127,8 +128,8 @@ def check(d):
         test(d["original"]["state"] == d["restored"]["state"], "report changed profile")
         if id == "R09":
             test(
-                d["back"] == [134, "View report", "Daily Lap"]
-                and d["before_scroll"] == 134,
+                d["back"] == [e["scroll"], e["focus"], e["route"]]
+                and d["before_scroll"] == e["scroll"],
                 "scroll / opener / route",
             )
         else:

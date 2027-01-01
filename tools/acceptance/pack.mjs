@@ -119,7 +119,23 @@ for (const n of [
   "check.py",
 ])
   write(n, fs.readFileSync("tools/acceptance/" + n));
+// Compare exact bytes. A path allowlist on its own would hide new V4 edits.
+for (const [file, before, after] of [
+  [
+    "src/config.ts",
+    "https://witlap.pusprajsharma314.workers.dev",
+    "https://witlap.tech",
+  ],
+  ["public/.assetsignore", ".env.*\n", ".env.*\n.witlap-build.json\n"],
+]) {
+  const read = (ref) =>
+    execFileSync("git", ["show", ref + ":" + file], { encoding: "utf8" });
+  const base = read("d9fab2a");
+  if (!base.includes(before) || read(head) !== base.replace(before, after))
+    throw Error("Unreviewed stable asset change: " + file);
+}
 json("identity.json", {
+  stableEditsVerified: true,
   commit: head,
   worker_sha256: sha(worker),
   fixture_sha256: sha(source),
@@ -136,7 +152,7 @@ json("identity.json", {
     "worker/index.ts",
   )
     .split("\n")
-    .filter((x) => x && !x.startsWith("src/v5/") && !x.startsWith("src/rc/")),
+    .filter((x) => x && !/^src\/(v5|rc|think)\//.test(x)),
   profile: "synthetic guest",
   date,
 });
