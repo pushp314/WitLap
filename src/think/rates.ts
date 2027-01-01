@@ -196,8 +196,18 @@ export type RatesAction =
   | (RatesActionMeta & { type: "retry"; value: string })
   | (RatesActionMeta & { type: "continue" })
   | (RatesActionMeta & { type: "start_review" })
+  | (RatesActionMeta & { type: "start_practice_review" })
   | (RatesActionMeta & { type: "pause" })
   | (RatesActionMeta & { type: "resume" });
+
+export type RatesReviewAvailability =
+  | "not_ready"
+  | "paused"
+  | "in_review"
+  | "not_due"
+  | "fresh_available"
+  | "exhausted"
+  | "unknown_exposure";
 
 export type RatesErrorCode =
   | "invalid_owner"
@@ -269,7 +279,9 @@ export type CreateRatesSessionInput = {
   source?: "standalone" | Extract<RatesSource, { kind: "lap" }>;
   allowSynthetic?: boolean;
   sessionId?: string;
-  priorExposure?: { status: "known"; itemIds: readonly string[] } | { status: "unknown" };
+  priorExposure?:
+    | { status: "known"; itemIds: readonly string[] }
+    | { status: "unknown"; itemIds?: readonly string[] };
 };
 
 export type RatesVisualBlock = {
@@ -355,6 +367,8 @@ export type RatesView = {
   due: RatesDueInfo | null;
   freshReviewsRemaining: number;
   canStartReview: boolean;
+  canStartPracticeReview: boolean;
+  reviewAvailability: RatesReviewAvailability;
   evidence: RatesEvidence | null;
   plainText: string;
   accessibleLabel: string;
@@ -410,6 +424,7 @@ export type RatesEvidence = {
     calendarDayReady: boolean;
     twentyFourHoursElapsed: boolean | null;
     freshVariantsRemaining: number;
+    reviewAvailability: RatesReviewAvailability;
   };
   totals: {
     independentAttempts: number;
@@ -1096,7 +1111,12 @@ export function createRatesSession(input: CreateRatesSessionInput): RatesActionR
   let exposure: RatesExposureContext = { status: "known", priorItemIds: [] };
   if (input.priorExposure !== undefined) {
     if (input.priorExposure.status === "unknown") {
-      exposure = { status: "unknown", priorItemIds: [] };
+      const priorItemIds =
+        input.priorExposure.itemIds === undefined
+          ? []
+          : normalizePriorItems(input.priorExposure.itemIds);
+      if (!priorItemIds) return fail("invalid_session", "Invalid prior exposure history.");
+      exposure = { status: "unknown", priorItemIds };
     } else if (input.priorExposure.status === "known") {
       const priorItemIds = normalizePriorItems(input.priorExposure.itemIds);
       if (!priorItemIds) return fail("invalid_session", "Invalid prior exposure history.");
@@ -1528,10 +1548,19 @@ export function resumeRatesSession(rawInput: unknown): RatesResumeResult {
     completedAtMs = raw.completedAtMs;
     expectedDueDay = nextDueDay(completedDay, 0);
     let minMs = completedAtMs;
+    const seenReviewIds = new Set<string>();
     for (let i = 0; i < raw.reviews.length; i++) {
-      const problem = SYNTHETIC_REVIEW_PROBLEMS[i];
+      const rawSlot = raw.reviews[i];
+      if (!isPlainRecord(rawSlot) || typeof rawSlot.itemId !== "string") {
+        return fail("invalid_session", "Invalid review slot.");
+      }
+      const problem = SYNTHETIC_REVIEW_PROBLEMS.find((p) => p.id === rawSlot.itemId);
+      if (!problem || seenReviewIds.has(problem.id)) {
+        return fail("invalid_session", "Unknown or duplicate review item.");
+      }
+      seenReviewIds.add(problem.id);
       const revExposure = resolveExposureStatus("review", problem.id, source, exposure);
-      const slot = validateSlot(raw.reviews[i], problem, revExposure, raw.lastAtMs, minMs, isLegacy);
+      const slot = validateSlot(rawSlot, problem, revExposure, raw.lastAtMs, minMs, isLegacy);
       if (!slot || slot.openedAtMs === null || slot.openedDay === null) {
         return fail("invalid_session", "Invalid review slot.");
       }
@@ -1790,11 +1819,36 @@ export function advanceRatesSession(
       if (s.dueDay === null || day < s.dueDay) {
         return fail("review_not_due", "This review is not due yet under the IST calendar-day schedule.");
       }
-      const nextProblem = SYNTHETIC_REVIEW_PROBLEMS[s.reviews.length];
-      if (!nextProblem) {
-        return fail("no_fresh_review_variant", "All fresh synthetic review variants have been used.");
+      const pool = evaluateReviewPool(s, true);
+      if (!pool.nextFreshProblem) {
+        return fail(
+          "no_fresh_review_variant",
+          s.exposure.status === "unknown"
+            ? "Prior exposure is unknown, so no review variant can be offered as fresh."
+            : "All fresh synthetic review variants have been used.",
+        );
       }
-      s.reviews.push(emptySlot(nextProblem.id, day, action.atMs));
+      s.reviews.push(emptySlot(pool.nextFreshProblem.id, day, action.atMs));
+      s.stage = "review";
+      s.resumeStage = "review";
+      recordActionMeta(s, action, day);
+      return { ok: true, session: s };
+    }
+    case "start_practice_review": {
+      if (s.stage !== "summary") {
+        return fail("wrong_stage", "Practice reviews can only start from the summary stage.");
+      }
+      if (s.dueDay === null || day < s.dueDay) {
+        return fail("review_not_due", "This review is not due yet under the IST calendar-day schedule.");
+      }
+      const pool = evaluateReviewPool(s, true);
+      if (pool.nextFreshProblem) {
+        return fail("wrong_stage", "Fresh review variants remain; use start_review.");
+      }
+      if (!pool.nextRepeatProblem) {
+        return fail("no_fresh_review_variant", "All synthetic review variants have already been used in this session.");
+      }
+      s.reviews.push(emptySlot(pool.nextRepeatProblem.id, day, action.atMs));
       s.stage = "review";
       s.resumeStage = "review";
       recordActionMeta(s, action, day);
@@ -1902,9 +1956,54 @@ function buildSolution(problem: RateProblem): RatesSolution {
   };
 }
 
+function evaluateReviewPool(session: RatesSession, calendarDayReady: boolean) {
+  const exposedIds = new Set<string>([
+    ...session.exposure.priorItemIds,
+    session.coach.itemId,
+    session.application.itemId,
+    ...session.reviews.map((r) => r.itemId),
+    ...(session.source.kind === "lap" && session.source.reusesCoachItem
+      ? [SYNTHETIC_COACH_PROBLEM.id]
+      : []),
+  ]);
+  const inSessionIds = new Set(session.reviews.map((r) => r.itemId));
+  const freshEligible =
+    session.exposure.status === "known"
+      ? SYNTHETIC_REVIEW_PROBLEMS.filter((p) => !exposedIds.has(p.id))
+      : [];
+  const nextFreshProblem = freshEligible[0] ?? null;
+  const nextRepeatProblem =
+    SYNTHETIC_REVIEW_PROBLEMS.find((p) => !inSessionIds.has(p.id)) ?? null;
+  const freshReviewsRemaining = freshEligible.length;
+  let reviewAvailability: RatesReviewAvailability;
+  if (session.completedDay === null) reviewAvailability = "not_ready";
+  else if (session.paused) reviewAvailability = "paused";
+  else if (session.stage === "review" || session.stage === "review_feedback")
+    reviewAvailability = "in_review";
+  else if (session.exposure.status === "unknown")
+    reviewAvailability = "unknown_exposure";
+  else if (freshReviewsRemaining === 0) reviewAvailability = "exhausted";
+  else if (!calendarDayReady) reviewAvailability = "not_due";
+  else reviewAvailability = "fresh_available";
+  const atSummary = session.stage === "summary" && !session.paused && calendarDayReady;
+  const canStartReview = atSummary && nextFreshProblem !== null;
+  const canStartPracticeReview =
+    atSummary && nextFreshProblem === null && nextRepeatProblem !== null;
+  return {
+    freshEligible,
+    freshReviewsRemaining,
+    nextFreshProblem,
+    nextRepeatProblem,
+    reviewAvailability,
+    canStartReview,
+    canStartPracticeReview,
+  };
+}
+
 export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): RatesEvidence {
   const safeNow = isSafeMs(atMs) ? Math.max(atMs, session.lastAtMs) : session.lastAtMs;
   const due = buildDueInfo(session, safeNow);
+  const pool = evaluateReviewPool(session, due.calendarDayReady);
   const coachAttempt = session.coach.firstAttempt;
   const appAttempt = session.application.firstAttempt;
   const reviewAttempts = session.reviews
@@ -1995,7 +2094,8 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
       reviewDuePolicy: "ist_calendar_day",
       calendarDayReady: due.calendarDayReady,
       twentyFourHoursElapsed: due.twentyFourHoursElapsed,
-      freshVariantsRemaining: Math.max(0, SYNTHETIC_REVIEW_PROBLEMS.length - session.reviews.length),
+      freshVariantsRemaining: pool.freshReviewsRemaining,
+      reviewAvailability: pool.reviewAvailability,
     },
     totals: {
       independentAttempts,
@@ -2012,11 +2112,13 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
 export function deriveRatesView(session: RatesSession, atMs = Date.now()): RatesView {
   const safeNow = isSafeMs(atMs) ? Math.max(atMs, session.lastAtMs) : session.lastAtMs;
   const due = session.completedDay === null ? null : buildDueInfo(session, safeNow);
-  const freshReviewsRemaining = Math.max(0, SYNTHETIC_REVIEW_PROBLEMS.length - session.reviews.length);
-  const canStartReview =
-    session.stage === "summary" &&
-    !session.paused &&
-    Boolean(due?.calendarDayReady && freshReviewsRemaining > 0);
+  const pool = evaluateReviewPool(session, Boolean(due?.calendarDayReady));
+  const {
+    freshReviewsRemaining,
+    canStartReview,
+    canStartPracticeReview,
+    reviewAvailability,
+  } = pool;
   const base = {
     lessonId: RATES_LESSON_ID,
     schema: RATES_SCHEMA,
@@ -2031,6 +2133,8 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
     due,
     freshReviewsRemaining,
     canStartReview,
+    canStartPracticeReview,
+    reviewAvailability,
   };
 
   if (session.stage === "guess") {
@@ -2075,7 +2179,9 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
       ? ["resume"]
       : canStartReview
         ? ["start_review", "pause"]
-        : ["pause"];
+        : canStartPracticeReview
+          ? ["start_practice_review", "pause"]
+          : ["pause"];
     return {
       ...base,
       problem: null,
@@ -2088,7 +2194,7 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
       firstAttempt: null,
       retry: null,
       evidence,
-      plainText: evidence.summaryText + (due?.dueDateIst ? ` Next review date: ${due.dueDateIst} IST.` : ""),
+      plainText: (session.paused ? "Paused. " : "") + evidence.summaryText + (due?.dueDateIst ? ` Next review date: ${due.dueDateIst} IST.` : ""),
       accessibleLabel: `Scale to one hour summary. ${evidence.summaryText}`,
       availableActions,
     };
@@ -2156,15 +2262,31 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
           "pause",
         ];
 
+  const meta = inputMeta(p);
+  const reviewKind =
+    p.role === "review"
+      ? resolveExposureStatus("review", p.id, session.source, session.exposure)
+      : null;
+  const roleLabel =
+    p.role === "coach"
+      ? "Guided example"
+      : p.role === "application"
+        ? "Fresh application"
+        : reviewKind === "repeat"
+          ? "Repeat practice review"
+          : reviewKind === "unknown"
+            ? "Practice review (prior exposure unknown)"
+            : "Delayed review";
+
   const plainText = inFeedback
     ? slot.firstAttempt!.correct
-      ? `First answer recorded: ${slot.firstAttempt!.submitted} ${p.rateUnit}. Matched the key.${solution ? " " + solution.plainText : ""}`
-      : `First answer recorded: ${slot.firstAttempt!.submitted} ${p.rateUnit}. Did not match the key.${slot.retry ? ` Retry recorded: ${slot.retry.submitted} ${p.rateUnit}.` : " You can retry or reveal the worked solution."}${solution ? " " + solution.plainText : ""}`
+      ? `First answer recorded: ${slot.firstAttempt!.submitted} ${meta.inputUnit}. Matched the key.${solution ? " " + solution.plainText : ""}`
+      : `First answer recorded: ${slot.firstAttempt!.submitted} ${meta.inputUnit}. Did not match the key.${slot.retry ? ` Retry recorded: ${slot.retry.submitted} ${meta.inputUnit}.` : " You can retry or reveal the worked solution."}${solution ? " " + solution.plainText : ""}`
     : `${p.context} ${p.prompt}${hints.length ? " " + hints.join(" ") : ""}`;
 
   const accessibleLabel = inFeedback
-    ? `Feedback for ${p.quantity} ${p.quantityUnit} in ${p.minutes} minutes. First answer ${slot.firstAttempt!.submitted} ${p.rateUnit}.`
-    : `${p.role === "coach" ? "Guided example" : p.role === "application" ? "Fresh application" : "Delayed review"}: ${p.quantity} ${p.quantityUnit} in ${p.minutes} minutes. Enter a whole number for ${p.rateUnit}.`;
+    ? `Feedback for ${p.quantity} ${p.quantityUnit} in ${p.minutes} minutes. First answer ${slot.firstAttempt!.submitted} ${meta.inputUnit}.`
+    : `${roleLabel}: ${p.quantity} ${p.quantityUnit} in ${p.minutes} minutes. Enter a whole number for ${meta.inputUnit}.`;
 
   return {
     ...base,
@@ -2175,7 +2297,7 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
       quantityUnit: p.quantityUnit,
       minutes: p.minutes,
       rateUnit: p.rateUnit,
-      ...inputMeta(p),
+      ...meta,
       context: p.context,
       prompt: p.prompt,
     },

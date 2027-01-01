@@ -261,7 +261,7 @@ export class RatesStore {
       owner: this.owner,
       priorExposure: this.exposureKnown
         ? { status: "known", itemIds: [...this.exposureLedger] }
-        : { status: "unknown" },
+        : { status: "unknown", itemIds: [...this.exposureLedger] },
     });
   }
 

@@ -261,3 +261,36 @@ test("createLearningSyncAdapter scopes sync metadata per owner/track and reuses 
   assert.equal(ids[1], ids[0]);
   assert.equal((await afterRestartOk.loadMeta("rates-hour-v1")).pending, null);
 });
+
+test("Non-sequential review histories validate, merge and preserve conflicts across devices", () => {
+  let base = mustOk(
+    createRatesSession({
+      owner: "account:a",
+      atMs: T0,
+      sessionId: "nonseq-merge-0001",
+      priorExposure: { status: "known", itemIds: ["SYNTH-RATE-REV-1"] },
+    }),
+  );
+  base = mustOk(advanceRatesSession(base, { type: "declare_guess", value: "smaller", atMs: T0 + 10 }));
+  base = mustOk(advanceRatesSession(base, { type: "submit_answer", value: "40", atMs: T0 + 20 }));
+  base = mustOk(advanceRatesSession(base, { type: "continue", atMs: T0 + 30 }));
+  base = mustOk(advanceRatesSession(base, { type: "submit_answer", value: "27", atMs: T0 + 40 }));
+  base = mustOk(advanceRatesSession(base, { type: "continue", atMs: T0 + 50 }));
+  const opened = mustOk(advanceRatesSession(base, { type: "start_review", atMs: T1 }));
+  assert.equal(opened.reviews[0].itemId, "SYNTH-RATE-REV-2");
+
+  const answered = mustOk(advanceRatesSession(opened, { type: "submit_answer", value: "28", atMs: T1 + 10 }));
+  const merged = mergeRatesSessions(opened, answered);
+  assert.equal(merged.ok, true);
+  assert.equal(merged.merged.reviews[0].itemId, "SYNTH-RATE-REV-2");
+  assert.equal(merged.merged.reviews[0].firstAttempt?.independentSuccess, true);
+
+  // Conflicting review itemId at slot 0 keeps both copies for explicit resolution
+  const forked = structuredClone(opened);
+  forked.reviews[0].itemId = "SYNTH-RATE-REV-3";
+  const conflict = mergeRatesSessions(opened, forked);
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.code, "conflict");
+  assert.equal(conflict.local.reviews[0].itemId, "SYNTH-RATE-REV-2");
+  assert.equal(conflict.remote.reviews[0].itemId, "SYNTH-RATE-REV-3");
+});

@@ -65,6 +65,21 @@ begin
   return uniq = n;
 end $$;
 
+create function witlap_private.learning_rates_answer(item_id text) returns integer
+language sql immutable set search_path = '' as $$
+  select case item_id
+    when 'SYNTH-RATE-COACH-1' then 40
+    when 'SYNTH-RATE-APP-1' then 27
+    when 'SYNTH-RATE-REV-1' then 36
+    when 'SYNTH-RATE-REV-2' then 28
+    when 'SYNTH-RATE-REV-3' then 36
+    when 'SYNTH-RATE-REV-4' then 42
+    when 'SYNTH-RATE-REV-5' then 42
+    when 'SYNTH-RATE-REV-6' then 52
+    else null
+  end;
+$$;
+
 create function witlap_private.learning_validate_rates_attempt(
   a jsonb,
   expected_item text,
@@ -85,6 +100,7 @@ declare
   ok boolean;
   ind_elig boolean;
   ind_ok boolean;
+  expected_answer int;
 begin
   if a = 'null'::jsonb then return true; end if;
   if jsonb_typeof(a) <> 'object' then return false; end if;
@@ -128,6 +144,10 @@ begin
   ok := (a ->> 'correct')::boolean;
   ind_elig := (a ->> 'independentEligible')::boolean;
   ind_ok := (a ->> 'independentSuccess')::boolean;
+
+  expected_answer := witlap_private.learning_rates_answer(expected_item);
+  if expected_answer is null then return false; end if;
+  if ok <> ((a ->> 'submitted')::int = expected_answer) then return false; end if;
 
   if hints <> (slot ->> 'hintsUsed')::int then return false; end if;
   if rev_before and not (slot ->> 'revealed')::boolean then return false; end if;
@@ -215,6 +235,9 @@ begin
       or retry_ms > max_ms
     then return false; end if;
     if (retry ->> 'afterSolution')::boolean and not (slot ->> 'revealed')::boolean then return false; end if;
+    if (retry ->> 'correct')::boolean <> ((retry ->> 'submitted')::int = witlap_private.learning_rates_answer(expected_item)) then
+      return false;
+    end if;
   end if;
   return true;
 end $$;
@@ -251,6 +274,10 @@ declare
   rev_slot jsonb;
   rev_item text;
   min_ms bigint;
+  allowed_rev_items text[] := array[
+    'SYNTH-RATE-REV-1','SYNTH-RATE-REV-2','SYNTH-RATE-REV-3',
+    'SYNTH-RATE-REV-4','SYNTH-RATE-REV-5','SYNTH-RATE-REV-6'
+  ];
   seen_rev_items text[] := array[]::text[];
 begin
   if octet_length(s::text) > 65536 or jsonb_typeof(s) <> 'object' then return false; end if;
@@ -441,8 +468,13 @@ begin
   min_ms := completed_ms;
   for i in 0..rev_len - 1 loop
     rev_slot := reviews -> i;
-    rev_item := 'SYNTH-RATE-REV-' || (i + 1)::text;
-    if rev_item = any(seen_rev_items) then return false; end if;
+    if jsonb_typeof(rev_slot) <> 'object' or jsonb_typeof(rev_slot -> 'itemId') <> 'string' then
+      return false;
+    end if;
+    rev_item := rev_slot ->> 'itemId';
+    if not (rev_item = any(allowed_rev_items)) or rev_item = any(seen_rev_items) then
+      return false;
+    end if;
     seen_rev_items := array_append(seen_rev_items, rev_item);
     rev_exp := case
       when exp_status = 'unknown' then 'unknown'
@@ -699,6 +731,7 @@ revoke all on function witlap_private.learning_is_safe_ms(jsonb) from public, an
 revoke all on function witlap_private.learning_ist_day(bigint) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_is_valid_date(text) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_is_id_array(jsonb, int, text) from public, anon, authenticated, service_role;
+revoke all on function witlap_private.learning_rates_answer(text) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_validate_rates_attempt(jsonb, text, boolean, text, jsonb) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_validate_rates_slot(jsonb, text, boolean, text, bigint, bigint) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_validate_rates_state(uuid, jsonb) from public, anon, authenticated, service_role;

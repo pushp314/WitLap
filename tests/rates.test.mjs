@@ -999,7 +999,14 @@ test("Dept B regressions: standalone coach never gets independent credit, all sc
   assert.equal(unk.application.firstAttempt?.independentEligible, false);
   assert.equal(unk.application.firstAttempt?.independentSuccess, false);
   unk = mustOk(advanceRatesSession(unk, { type: "continue", atMs: T_DEC31_2355_IST + 50 }));
-  unk = mustOk(advanceRatesSession(unk, { type: "start_review", atMs: T_JAN01_2355_IST }));
+  const unkView = deriveRatesView(unk, T_JAN01_2355_IST);
+  assert.equal(unkView.freshReviewsRemaining, 0);
+  assert.equal(unkView.canStartReview, false);
+  assert.equal(unkView.reviewAvailability, "unknown_exposure");
+  assert.equal(unkView.canStartPracticeReview, true);
+  assert.equal(advanceRatesSession(unk, { type: "start_review", atMs: T_JAN01_2355_IST }).code, "no_fresh_review_variant");
+  unk = mustOk(advanceRatesSession(unk, { type: "start_practice_review", atMs: T_JAN01_2355_IST }));
+  assert.match(deriveRatesView(unk, T_JAN01_2355_IST).accessibleLabel, /unknown/i);
   unk = mustOk(advanceRatesSession(unk, { type: "submit_answer", value: "36", atMs: T_JAN01_2355_IST + 10 }));
   const unkEv = deriveRatesEvidence(unk, T_JAN01_2355_IST + 20);
   assert.equal(unkEv.recall.unknownExposureAttempts, 1);
@@ -1029,4 +1036,247 @@ test("Dept B regressions: standalone coach never gets independent credit, all sc
   assert.equal(legacyStore.revision, 3);
   assert.equal(legacyStore.exposureKnown, false);
   assert.ok(legacyStore.exposureSnapshot().itemIds.includes(SYNTHETIC_APPLICATION_PROBLEM.id));
+});
+
+test("RC4.2 regressions: all 64 exposure subsets select unseen fresh variants, match remaining counts, handle unknown/exhausted/practice states, restore non-sequentially, and enforce unit contracts", async () => {
+  const reviewIds = SYNTHETIC_REVIEW_PROBLEMS.map((p) => p.id);
+  const answerById = Object.fromEntries(
+    SYNTHETIC_REVIEW_PROBLEMS.map((p) => [p.id, String(computeRateMath(p).answer)]),
+  );
+  const reachSummary = (seed, at = T_DEC31_2355_IST) => {
+    let x = mustOk(advanceRatesSession(seed, { type: "declare_guess", value: "unsure", atMs: at + 10 }));
+    x = mustOk(advanceRatesSession(x, { type: "submit_answer", value: "40", atMs: at + 20 }));
+    x = mustOk(advanceRatesSession(x, { type: "continue", atMs: at + 30 }));
+    x = mustOk(advanceRatesSession(x, { type: "submit_answer", value: "27", atMs: at + 40 }));
+    return mustOk(advanceRatesSession(x, { type: "continue", atMs: at + 50 }));
+  };
+
+  // 1) Exhaustive 64-mask verification (masks 0..63, explicitly including 0, 1, 62, 63)
+  let freshCountOk = 0;
+  let selectionOk = 0;
+  let creditBlockOk = 0;
+  for (let mask = 0; mask < 64; mask++) {
+    const priorItemIds = reviewIds.filter((_, i) => (mask & (1 << i)) !== 0);
+    const expectedFresh = reviewIds.filter((id) => !priorItemIds.includes(id));
+    const seed = mustOk(
+      createRatesSession({
+        owner: "guest",
+        atMs: T_DEC31_2355_IST,
+        sessionId: `mask-check-${String(mask).padStart(2, "0")}`,
+        priorExposure: { status: "known", itemIds: priorItemIds },
+      }),
+    );
+    const summary = reachSummary(seed);
+    const view = deriveRatesView(summary, T_JAN01_0000_IST);
+    const ev = deriveRatesEvidence(summary, T_JAN01_0000_IST);
+
+    if (view.freshReviewsRemaining === expectedFresh.length && ev.recall.freshVariantsRemaining === expectedFresh.length) {
+      freshCountOk++;
+    }
+    assert.equal(view.freshReviewsRemaining, expectedFresh.length, `mask ${mask} view count`);
+    assert.equal(ev.recall.freshVariantsRemaining, expectedFresh.length, `mask ${mask} evidence count`);
+    assert.equal(view.canStartReview, expectedFresh.length > 0, `mask ${mask} canStartReview`);
+    assert.equal(view.availableActions.includes("start_review"), view.canStartReview, `mask ${mask} action parity`);
+    assert.equal(
+      view.reviewAvailability,
+      expectedFresh.length > 0 ? "fresh_available" : "exhausted",
+      `mask ${mask} reviewAvailability`,
+    );
+
+    const started = advanceRatesSession(summary, { type: "start_review", atMs: T_JAN01_0000_IST });
+    if (expectedFresh.length > 0) {
+      assert.equal(started.ok, true, `mask ${mask} start_review should succeed`);
+      const offeredId = deriveRatesView(started.session, T_JAN01_0000_IST).problem?.id;
+      assert.equal(offeredId, expectedFresh[0], `mask ${mask} deterministic first unseen item`);
+      assert.equal(priorItemIds.includes(offeredId), false, `mask ${mask} never offers prior item`);
+      // Active review hides start_review and deducts the opened item from remaining fresh count
+      const inRevView = deriveRatesView(started.session, T_JAN01_0000_IST);
+      assert.equal(inRevView.canStartReview, false, `mask ${mask} active review blocks new start`);
+      assert.equal(inRevView.freshReviewsRemaining, expectedFresh.length - 1, `mask ${mask} active review deducted`);
+      assert.equal(inRevView.reviewAvailability, "in_review");
+      // Restoring non-sequential active review round-trips cleanly
+      assert.deepEqual(mustOk(resumeRatesSession(clone(started.session))), started.session);
+      selectionOk++;
+    } else {
+      assert.equal(started.ok, false, `mask ${mask} start_review must reject when exhausted`);
+      assert.equal(started.code, "no_fresh_review_variant");
+      assert.equal(view.canStartPracticeReview, true);
+      assert.equal(view.availableActions.includes("start_practice_review"), true);
+      selectionOk++;
+    }
+
+    // Voluntary repeat check (for known seen items) never earns independent credit
+    if (priorItemIds.length > 0 && mask === 63) {
+      const prac = mustOk(advanceRatesSession(summary, { type: "start_practice_review", atMs: T_JAN01_0000_IST }));
+      const pracId = prac.reviews[0].itemId;
+      const ans = mustOk(advanceRatesSession(prac, { type: "submit_answer", value: answerById[pracId], atMs: T_JAN01_0000_IST + 10 }));
+      assert.equal(ans.reviews[0].firstAttempt?.exposureStatus, "repeat");
+      assert.equal(ans.reviews[0].firstAttempt?.repeatItem, true);
+      assert.equal(ans.reviews[0].firstAttempt?.independentEligible, false);
+      assert.equal(ans.reviews[0].firstAttempt?.independentSuccess, false);
+      assert.match(deriveRatesView(prac, T_JAN01_0000_IST).accessibleLabel, /repeat/i);
+      creditBlockOk++;
+    }
+  }
+  assert.equal(freshCountOk, 64);
+  assert.equal(selectionOk, 64);
+  assert.equal(creditBlockOk, 1);
+
+  // 2) Full cross-session non-sequential sequence: Session 1 leaves REV-1 unfinished;
+  //    Session 2 sees 5 fresh (REV-2..REV-6), exhausts them, then takes REV-1 as voluntary repeat.
+  const db = makeFakeIndexedDB();
+  const s1Store = new RatesStore();
+  await s1Store.open(db, "guest");
+  let s1 = reachSummary(mustOk(s1Store.createSession({ atMs: T_DEC31_2355_IST, sessionId: "seq-s1-unfinished" })));
+  s1 = mustOk(advanceRatesSession(s1, { type: "start_review", atMs: T_JAN01_0000_IST }));
+  assert.equal(s1.reviews[0].itemId, "SYNTH-RATE-REV-1");
+  assert.equal(s1.reviews[0].firstAttempt, null);
+  await s1Store.save(s1);
+
+  const s2Store = new RatesStore();
+  await s2Store.open(db, "guest");
+  let s2 = reachSummary(
+    mustOk(s2Store.createSession({ atMs: T_JAN01_2355_IST, sessionId: "seq-s2-nonseq01" })),
+    T_JAN01_2355_IST,
+  );
+  let t = (s2.dueDay + 1) * 86400000;
+  const seenInS2 = [];
+  for (let i = 0; i < 5; i++) {
+    const v = deriveRatesView(s2, t);
+    assert.equal(v.freshReviewsRemaining, 5 - i);
+    assert.equal(v.canStartReview, true);
+    s2 = mustOk(advanceRatesSession(s2, { type: "start_review", atMs: t }));
+    const id = s2.reviews.at(-1).itemId;
+    seenInS2.push(id);
+    // Reject start_practice_review while fresh reviews exist
+    s2 = mustOk(advanceRatesSession(s2, { type: "submit_answer", value: answerById[id], atMs: t + 10 }));
+    s2 = mustOk(advanceRatesSession(s2, { type: "continue", atMs: t + 20 }));
+    s2 = mustOk(resumeRatesSession(clone(s2)));
+    await s2Store.save(s2);
+    t = (s2.dueDay + 1) * 86400000;
+  }
+  assert.deepEqual(seenInS2, [
+    "SYNTH-RATE-REV-2",
+    "SYNTH-RATE-REV-3",
+    "SYNTH-RATE-REV-4",
+    "SYNTH-RATE-REV-5",
+    "SYNTH-RATE-REV-6",
+  ]);
+  const vExhausted = deriveRatesView(s2, t);
+  assert.equal(vExhausted.freshReviewsRemaining, 0);
+  assert.equal(vExhausted.canStartReview, false);
+  assert.equal(vExhausted.reviewAvailability, "exhausted");
+  assert.equal(advanceRatesSession(s2, { type: "start_review", atMs: t }).code, "no_fresh_review_variant");
+  assert.equal(vExhausted.canStartPracticeReview, true);
+
+  // Voluntary repeat on the final unseen-in-this-session (but previously opened) REV-1
+  s2 = mustOk(advanceRatesSession(s2, { type: "start_practice_review", atMs: t }));
+  assert.equal(s2.reviews.at(-1).itemId, "SYNTH-RATE-REV-1");
+  s2 = mustOk(advanceRatesSession(s2, { type: "submit_answer", value: answerById["SYNTH-RATE-REV-1"], atMs: t + 10 }));
+  assert.equal(s2.reviews.at(-1).firstAttempt?.exposureStatus, "repeat");
+  assert.equal(s2.reviews.at(-1).firstAttempt?.independentEligible, false);
+  s2 = mustOk(advanceRatesSession(s2, { type: "continue", atMs: t + 20 }));
+  assert.equal(deriveRatesView(s2, (s2.dueDay + 1) * 86400000).canStartPracticeReview, false);
+  assert.equal(advanceRatesSession(s2, { type: "start_practice_review", atMs: (s2.dueDay + 1) * 86400000 }).code, "no_fresh_review_variant");
+  await s2Store.save(s2);
+
+  // Duplicate and unknown review IDs rejected by resumeRatesSession
+  const dupRev = clone(s2);
+  dupRev.reviews = [dupRev.reviews[0], clone(dupRev.reviews[0])];
+  assert.equal(resumeRatesSession(dupRev).ok, false);
+  const badRev = clone(s2);
+  badRev.reviews = [{ ...badRev.reviews[0], itemId: "SYNTH-RATE-REV-99" }];
+  assert.equal(resumeRatesSession(badRev).ok, false);
+
+  // 3) Legacy unknown-exposure store preserves known ledger on createSession and save
+  const legDb = makeFakeIndexedDB();
+  const legBase = reachSummary(mustOk(createRatesSession({ owner: "leg-u", atMs: T_DEC31_2355_IST, sessionId: "leg-base-0001" })));
+  const legOld = clone(legBase);
+  delete legOld.sessionId;
+  delete legOld.exposure;
+  delete legOld.coach.firstAttempt.exposureStatus;
+  delete legOld.application.firstAttempt.exposureStatus;
+  legDb.raw.set("rates-v1:leg-u", {
+    schema: RATES_STORE_SCHEMA,
+    owner: "leg-u",
+    revision: 1,
+    session: legOld,
+  });
+  const legStore = new RatesStore();
+  await legStore.open(legDb, "leg-u");
+  assert.equal(legStore.exposureKnown, false);
+  assert.ok(legStore.exposureSnapshot().itemIds.includes(SYNTHETIC_APPLICATION_PROBLEM.id));
+  const legNext = mustOk(legStore.createSession({ atMs: T_JAN01_2355_IST, sessionId: "leg-next-0002" }));
+  assert.equal(legNext.exposure.status, "unknown");
+  assert.ok(legNext.exposure.priorItemIds.includes(SYNTHETIC_APPLICATION_PROBLEM.id));
+  await legStore.save(legNext);
+  const legSum = reachSummary(legNext, T_JAN01_2355_IST);
+  const legView = deriveRatesView(legSum, T_JAN04_1200_IST);
+  assert.equal(legView.freshReviewsRemaining, 0);
+  assert.equal(legView.canStartReview, false);
+  assert.equal(legView.reviewAvailability, "unknown_exposure");
+  assert.equal(legView.canStartPracticeReview, true);
+  assert.equal(advanceRatesSession(legSum, { type: "start_review", atMs: T_JAN04_1200_IST }).code, "no_fresh_review_variant");
+
+  // Key-order invariant monotonic check in RatesStore (simulating Postgres jsonb round-trip)
+  const reverseObj = (v) =>
+    Array.isArray(v)
+      ? v.map(reverseObj)
+      : v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v).reverse().map(([k, val]) => [k, reverseObj(val)]))
+        : v;
+  const reorderedSum = reverseObj(legSum);
+  await legStore.save(reorderedSum);
+
+  // 4) Engine answer unit contract on all 8 problems (prompt, feedback, retry)
+  let unitRun = mustOk(createRatesSession({ owner: "guest", atMs: T_DEC31_2355_IST, sessionId: "unit-check-0001" }));
+  unitRun = mustOk(advanceRatesSession(unitRun, { type: "declare_guess", value: "unsure", atMs: T_DEC31_2355_IST + 10 }));
+  // Coach expects rate (km/h)
+  const vCoachPre = deriveRatesView(unitRun, T_DEC31_2355_IST + 10);
+  assert.equal(vCoachPre.problem?.inputUnit, "km/h");
+  assert.equal(vCoachPre.problem?.answerKind, "rate");
+  assert.match(vCoachPre.accessibleLabel, /km\/h/);
+  unitRun = mustOk(advanceRatesSession(unitRun, { type: "submit_answer", value: "40", atMs: T_DEC31_2355_IST + 20 }));
+  assert.match(deriveRatesView(unitRun, T_DEC31_2355_IST + 20).plainText, /First answer recorded: 40 km\/h\./);
+  unitRun = mustOk(advanceRatesSession(unitRun, { type: "continue", atMs: T_DEC31_2355_IST + 30 }));
+
+  // Application expects amount (litres, NOT litres/h)
+  const vAppPre = deriveRatesView(unitRun, T_DEC31_2355_IST + 30);
+  assert.equal(vAppPre.problem?.inputUnit, "litres");
+  assert.equal(vAppPre.problem?.answerKind, "amount");
+  assert.doesNotMatch(vAppPre.accessibleLabel, /litres\/h/);
+  assert.match(vAppPre.accessibleLabel, /\blitres\b/);
+  unitRun = mustOk(advanceRatesSession(unitRun, { type: "submit_answer", value: "10", atMs: T_DEC31_2355_IST + 40 }));
+  unitRun = mustOk(advanceRatesSession(unitRun, { type: "retry", value: "27", atMs: T_DEC31_2355_IST + 50 }));
+  const vAppFb = deriveRatesView(unitRun, T_DEC31_2355_IST + 50);
+  assert.match(vAppFb.plainText, /First answer recorded: 10 litres\./);
+  assert.match(vAppFb.plainText, /Retry recorded: 27 litres\./);
+  assert.doesNotMatch(vAppFb.accessibleLabel, /litres\/h/);
+  unitRun = mustOk(advanceRatesSession(unitRun, { type: "continue", atMs: T_DEC31_2355_IST + 60 }));
+
+  // All 6 reviews expect amount (quantityUnit, NOT rateUnit)
+  let ut = T_JAN01_2355_IST;
+  for (const p of SYNTHETIC_REVIEW_PROBLEMS) {
+    unitRun = mustOk(advanceRatesSession(unitRun, { type: "start_review", atMs: ut }));
+    const vPre = deriveRatesView(unitRun, ut);
+    assert.equal(vPre.problem?.inputUnit, p.quantityUnit);
+    assert.equal(vPre.problem?.answerKind, "amount");
+    assert.equal(vPre.accessibleLabel.includes(p.rateUnit), false, `${p.id} pre accessibleLabel leaked rateUnit`);
+    assert.equal(vPre.accessibleLabel.includes(p.quantityUnit), true);
+    unitRun = mustOk(advanceRatesSession(unitRun, { type: "submit_answer", value: "1", atMs: ut + 10 }));
+    unitRun = mustOk(advanceRatesSession(unitRun, { type: "retry", value: answerById[p.id], atMs: ut + 20 }));
+    const vFb = deriveRatesView(unitRun, ut + 20);
+    assert.ok(vFb.plainText.includes(`First answer recorded: 1 ${p.quantityUnit}.`));
+    assert.ok(vFb.plainText.includes(`Retry recorded: ${answerById[p.id]} ${p.quantityUnit}.`));
+    assert.equal(vFb.accessibleLabel.includes(p.rateUnit), false, `${p.id} feedback accessibleLabel leaked rateUnit`);
+    unitRun = mustOk(advanceRatesSession(unitRun, { type: "continue", atMs: ut + 30 }));
+    ut = (unitRun.dueDay + 1) * 86400000;
+  }
+
+  // Paused summary reports reviewAvailability === "paused"
+  const pausedSum = mustOk(advanceRatesSession(reachSummary(mustOk(createRatesSession({ owner: "guest", atMs: T_DEC31_2355_IST, sessionId: "paused-sum-0001" }))), { type: "pause", atMs: T_DEC31_2355_IST + 60 }));
+  const vPaused = deriveRatesView(pausedSum, T_JAN01_0000_IST);
+  assert.equal(vPaused.reviewAvailability, "paused");
+  assert.equal(vPaused.canStartReview, false);
+  assert.deepEqual(vPaused.availableActions, ["resume"]);
 });

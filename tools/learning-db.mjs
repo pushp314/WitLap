@@ -77,6 +77,7 @@ const rollbackSql = `
   drop function if exists witlap_private.learning_validate_rates_state(uuid, jsonb);
   drop function if exists witlap_private.learning_validate_rates_slot(jsonb, text, boolean, text, bigint, bigint);
   drop function if exists witlap_private.learning_validate_rates_attempt(jsonb, text, boolean, text, jsonb);
+  drop function if exists witlap_private.learning_rates_answer(text);
   drop function if exists witlap_private.learning_is_id_array(jsonb, int, text);
   drop function if exists witlap_private.learning_is_valid_date(text);
   drop function if exists witlap_private.learning_ist_day(bigint);
@@ -286,20 +287,140 @@ try {
     /review first attempt conflict/,
   );
 
-  // 10) User B exposure shrink rejected
+  // 10) User B exposure shrink rejected, non-sequential fresh review accepted,
+  //     duplicate/unknown review IDs and forged answer correctness rejected
   await asRole(userB);
   const bExp = ok(
     createRatesSession({
       owner: `account:${userB}`,
       atMs: T0,
       sessionId: "rates-userb-0001",
-      priorExposure: { status: "known", itemIds: ["SYNTH-RATE-APP-1"] },
+      priorExposure: { status: "known", itemIds: ["SYNTH-RATE-REV-1", "SYNTH-RATE-APP-1"] },
     }),
   );
   const sb1 = await sync("save", "rates-hour-v1", null, bExp, req1);
   const dropped = structuredClone(bExp);
   dropped.exposure.priorItemIds = [];
   await assert.rejects(() => sync("save", "rates-hour-v1", sb1.version, dropped, req2), /exposure history shrink/);
+
+  let bRun = ok(advanceRatesSession(bExp, { type: "declare_guess", value: "unsure", atMs: T0 + 10 }));
+  bRun = ok(advanceRatesSession(bRun, { type: "submit_answer", value: "40", atMs: T0 + 20 }));
+  bRun = ok(advanceRatesSession(bRun, { type: "continue", atMs: T0 + 30 }));
+  bRun = ok(advanceRatesSession(bRun, { type: "submit_answer", value: "27", atMs: T0 + 40 }));
+  bRun = ok(advanceRatesSession(bRun, { type: "continue", atMs: T0 + 50 }));
+  bRun = ok(advanceRatesSession(bRun, { type: "start_review", atMs: T1 }));
+  assert.equal(bRun.reviews[0].itemId, "SYNTH-RATE-REV-2");
+
+  // Forged wrong answer marked correct rejected at SQL layer
+  const forgedKey = structuredClone(bRun);
+  forgedKey.application.firstAttempt.submitted = "99";
+  forgedKey.application.firstAttempt.correct = true;
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", sb1.version, forgedKey, req2),
+    /invalid rates learning state/,
+  );
+
+  // Valid non-sequential open review (REV-2) saves and restores cleanly
+  const sb2 = await sync("save", "rates-hour-v1", sb1.version, bRun, req2);
+  assert.equal(sb2.state.reviews[0].itemId, "SYNTH-RATE-REV-2");
+
+  // Complete REV-2 and advance to REV-3
+  bRun = ok(advanceRatesSession(bRun, { type: "submit_answer", value: "28", atMs: T1 + 10 }));
+  bRun = ok(advanceRatesSession(bRun, { type: "continue", atMs: T1 + 20 }));
+  const t2 = (bRun.dueDay + 1) * 86400000;
+  bRun = ok(advanceRatesSession(bRun, { type: "start_review", atMs: t2 }));
+  assert.equal(bRun.reviews[1].itemId, "SYNTH-RATE-REV-3");
+  const sb3 = await sync("save", "rates-hour-v1", sb2.version, bRun, req3);
+  assert.deepEqual(
+    sb3.state.reviews.map((r) => r.itemId),
+    ["SYNTH-RATE-REV-2", "SYNTH-RATE-REV-3"],
+  );
+
+  // Duplicate review ID rejected by SQL
+  const dupSql = structuredClone(bRun);
+  dupSql.reviews[1].itemId = "SYNTH-RATE-REV-2";
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", sb3.version, dupSql, req4),
+    /invalid rates learning state/,
+  );
+
+  // Unknown review ID rejected by SQL
+  const unkSql = structuredClone(bRun);
+  unkSql.reviews[1].itemId = "SYNTH-RATE-REV-99";
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", sb3.version, unkSql, req4),
+    /invalid rates learning state/,
+  );
+
+  // Changing an existing slot's itemId in place is blocked by learning_guard (review identity conflict)
+  const swapSlotSql = structuredClone(bRun);
+  swapSlotSql.reviews[1].itemId = "SYNTH-RATE-REV-1";
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", sb3.version, swapSlotSql, req4),
+    /review identity conflict/,
+  );
+
+  // Forged fresh exposure on previously exposed REV-1 appended as slot 2 rejected by SQL
+  bRun = ok(advanceRatesSession(bRun, { type: "submit_answer", value: "36", atMs: t2 + 10 }));
+  bRun = ok(advanceRatesSession(bRun, { type: "continue", atMs: t2 + 20 }));
+  const t3 = (bRun.dueDay + 1) * 86400000;
+  const fakeFreshSql = structuredClone(bRun);
+  fakeFreshSql.reviews.push({
+    itemId: "SYNTH-RATE-REV-1",
+    openedDay: Math.floor((t3 + 19800000) / 86400000),
+    openedAtMs: t3,
+    hintsUsed: 0,
+    revealed: false,
+    firstAttempt: {
+      itemId: "SYNTH-RATE-REV-1",
+      itemVersion: 1,
+      day: Math.floor((t3 + 19800000) / 86400000),
+      atMs: t3 + 5,
+      submitted: "36",
+      correct: true,
+      assisted: false,
+      hintsUsed: 0,
+      revealedBeforeAnswer: false,
+      declaredGuess: false,
+      repeatItem: false,
+      exposureStatus: "fresh",
+      independentEligible: true,
+      independentSuccess: true,
+    },
+    retry: null,
+  });
+  fakeFreshSql.stage = "review_feedback";
+  fakeFreshSql.resumeStage = "review_feedback";
+  fakeFreshSql.lastAtMs = t3 + 5;
+  fakeFreshSql.lastDay = Math.floor((t3 + 19800000) / 86400000);
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", sb3.version, fakeFreshSql, req4),
+    /invalid rates learning state/,
+  );
+
+  // Repeat review slot (REV-1 in priorItemIds, marked repeat & non-independent) accepted by SQL
+  const validRepeatSql = structuredClone(fakeFreshSql);
+  validRepeatSql.reviews[2].firstAttempt.repeatItem = true;
+  validRepeatSql.reviews[2].firstAttempt.exposureStatus = "repeat";
+  validRepeatSql.reviews[2].firstAttempt.independentEligible = false;
+  validRepeatSql.reviews[2].firstAttempt.independentSuccess = false;
+  validRepeatSql.streak = 0;
+  validRepeatSql.dueDay = validRepeatSql.reviews[2].firstAttempt.day + 1;
+  const sb4 = await sync("save", "rates-hour-v1", sb3.version, validRepeatSql, req4);
+  assert.equal(sb4.state.reviews[2].firstAttempt.exposureStatus, "repeat");
+  assert.equal(sb4.state.reviews[2].firstAttempt.independentEligible, false);
+
+  // Verify adapter round-trip restores non-sequential review history cleanly
+  const devB2 = createLearningSyncAdapter({
+    owner: `account:${userB}`,
+    transport: makeTransport(userB),
+  });
+  const bRestored = await devB2.restore("rates-hour-v1", null);
+  assert.equal(bRestored.ok, true);
+  assert.deepEqual(
+    bRestored.state.reviews.map((r) => r.itemId),
+    ["SYNTH-RATE-REV-2", "SYNTH-RATE-REV-3", "SYNTH-RATE-REV-1"],
+  );
 
   // 11) think-v1: legacy book without eventIds saved, then upgraded to stable eventIds across two devices
   await asRole(userA);
