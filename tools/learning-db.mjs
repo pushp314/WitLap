@@ -1,6 +1,7 @@
-// Local PGlite verification for supabase/staging/rc4_learning_sync.sql.
-// Tests rollback safety, zero direct writes, owner isolation, CAS, idempotent retries,
-// immutability, legitimate completion of unfinished reviews, and coexistence with rc1_backups.
+// Local PGlite verification for supabase/staging/rc4_learning_sync.sql AND src/rc/learning-sync.ts together.
+// Note: PGlite executes on a single embedded Postgres connection, so simultaneous first saves
+// are simulated sequentially (both callers passing expected=null). True parallel TCP locking
+// requires a multi-connection local Postgres instance.
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -9,7 +10,12 @@ import {
   createRatesSession,
 } from "../src/think/rates.ts";
 import { emptyBook, record } from "../src/think/engine.ts";
-import { attachThinkEventIds, rebindGuestRatesSession } from "../src/rc/learning-sync.ts";
+import {
+  attachThinkEventIds,
+  createLearningSyncAdapter,
+  createMemoryMetaStore,
+  rebindGuestRatesSession,
+} from "../src/rc/learning-sync.ts";
 
 const db = new PGlite();
 const userA = "30000000-0000-4000-8000-000000000001";
@@ -31,10 +37,29 @@ const sync = (op, track, expected = null, doc = null, reqId = null) =>
     doc ? JSON.stringify(doc) : null,
     reqId,
   ]);
+const makeTransport = (userId, hooks = {}) => ({
+  async read(track) {
+    await asRole(userId);
+    return sync("read", track);
+  },
+  async save(track, doc, expectedVersion, requestId) {
+    await asRole(userId);
+    if (hooks.beforeSave) hooks.beforeSave({ track, doc, expectedVersion, requestId });
+    const res = await sync("save", track, expectedVersion, doc, requestId);
+    if (hooks.afterSave) hooks.afterSave({ track, doc, expectedVersion, requestId, res });
+    return res;
+  },
+});
 const ok = (res) => {
   assert.equal(res.ok, true, JSON.stringify(res));
   return res.session;
 };
+const reverseKeys = (v) =>
+  Array.isArray(v)
+    ? v.map(reverseKeys)
+    : v && typeof v === "object"
+      ? Object.fromEntries(Object.entries(v).reverse().map(([k, val]) => [k, reverseKeys(val)]))
+      : v;
 
 const T0 = Date.parse("2026-12-31T18:25:00Z"); // 2026-12-31 23:55 IST
 const T1 = Date.parse("2026-12-31T18:30:00Z"); // 2027-01-01 00:00 IST
@@ -44,6 +69,20 @@ const rc1Sql =
   readFileSync("supabase/staging/rc1_exact.sql", "utf8") +
   readFileSync("supabase/staging/rc2_recovery.sql", "utf8");
 const rc4Sql = readFileSync("supabase/staging/rc4_learning_sync.sql", "utf8");
+const rollbackSql = `
+  drop function if exists public.witlap_learning_sync(text, text, uuid, jsonb, uuid);
+  drop table if exists witlap_private.learning_backups;
+  drop function if exists witlap_private.learning_guard();
+  drop function if exists witlap_private.learning_validate_think_state(jsonb);
+  drop function if exists witlap_private.learning_validate_rates_state(uuid, jsonb);
+  drop function if exists witlap_private.learning_validate_rates_slot(jsonb, text, boolean, text, bigint, bigint);
+  drop function if exists witlap_private.learning_validate_rates_attempt(jsonb, text, boolean, text, jsonb);
+  drop function if exists witlap_private.learning_is_id_array(jsonb, int, text);
+  drop function if exists witlap_private.learning_is_valid_date(text);
+  drop function if exists witlap_private.learning_ist_day(bigint);
+  drop function if exists witlap_private.learning_is_safe_ms(jsonb);
+  drop function if exists witlap_private.learning_is_uint6(jsonb);
+`;
 
 try {
   await db.exec(`
@@ -61,16 +100,10 @@ try {
   await db.exec(readFileSync("supabase/migrations/20261229171016_reader.sql", "utf8"));
   await db.exec(rc1Sql);
 
-  // Verify additive migration rollback leaves zero trace and rc1_backups intact
+  // Verify transactional migration rollback leaves zero trace and rc1_backups intact
   await db.exec("begin;" + rc4Sql + "rollback;");
-  assert.equal(
-    await one("select to_regclass('witlap_private.learning_backups') is null v"),
-    true,
-  );
-  assert.equal(
-    await one("select to_regclass('witlap_private.rc1_backups') is not null v"),
-    true,
-  );
+  assert.equal(await one("select to_regclass('witlap_private.learning_backups') is null v"), true);
+  assert.equal(await one("select to_regclass('witlap_private.rc1_backups') is not null v"), true);
 
   // Apply migration cleanly
   await db.exec(rc4Sql);
@@ -80,7 +113,7 @@ try {
   await assert.rejects(() => sync("read", "rates-hour-v1"), /permission denied/);
   await assert.rejects(() => sync("read", "think-v1"), /permission denied/);
 
-  // Authenticated with empty JWT claim denied
+  // Empty JWT claim denied
   await db.exec("reset role; set role authenticated; set request.jwt.claim.sub = '';");
   await assert.rejects(() => sync("read", "rates-hour-v1"), /sign-in required/);
 
@@ -92,169 +125,10 @@ try {
     ),
     /permission denied/,
   );
-  await assert.rejects(
-    db.exec("update witlap_private.learning_backups set state = '{}'"),
-    /permission denied/,
-  );
-  await assert.rejects(
-    db.exec("delete from witlap_private.learning_backups"),
-    /permission denied/,
-  );
+  await assert.rejects(db.exec("update witlap_private.learning_backups set state = '{}'"), /permission denied/);
+  await assert.rejects(db.exec("delete from witlap_private.learning_backups"), /permission denied/);
 
-  // Initially empty for user A
-  assert.equal(await sync("read", "rates-hour-v1"), null);
-  assert.equal(await sync("read", "think-v1"), null);
-
-  // Guest session rejected until explicitly rebound to account:userA
-  const guestSession = ok(
-    createRatesSession({ owner: "guest", atMs: T0, sessionId: "rates-guest-0001" }),
-  );
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", null, guestSession, req1),
-    /invalid rates learning state/,
-  );
-  const copied = rebindGuestRatesSession(guestSession, `account:${userA}`);
-  assert.equal(copied.ok, true);
-  assert.equal(copied.guestOriginal.source.owner, "guest");
-  assert.equal(copied.accountCopy.source.owner, `account:${userA}`);
-
-  // Reject extra/PII fields and forged coach independent credit
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", null, { ...copied.accountCopy, email: "a@example.invalid" }, req1),
-    /invalid rates learning state/,
-  );
-
-  // First save + idempotent retry after simulated dropped network response
-  const s1 = await sync("save", "rates-hour-v1", null, copied.accountCopy, req1);
-  assert.ok(s1.version && !s1.owner && !s1.last_request_id);
-  const s1Retry = await sync("save", "rates-hour-v1", null, copied.accountCopy, req1);
-  assert.equal(s1Retry.version, s1.version);
-  // Reusing same request_id with DIFFERENT payload fails closed
-  const advanced1 = ok(
-    advanceRatesSession(copied.accountCopy, { type: "declare_guess", value: "smaller", atMs: T0 + 10 }),
-  );
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", null, advanced1, req1),
-    /request id conflict/,
-  );
-  // Stale expected=null with new request_id fails closed
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", null, advanced1, req2),
-    /conflict/,
-  );
-
-  // User B cannot see or overwrite User A's row
-  await asRole(userB);
-  assert.equal(await sync("read", "rates-hour-v1"), null);
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", s1.version, advanced1, req2),
-    /invalid rates learning state|conflict/,
-  );
-
-  // User A advances through coach -> application -> summary -> open review (unfinished!)
-  await asRole(userA);
-  let cur = advanced1;
-  cur = ok(advanceRatesSession(cur, { type: "submit_answer", value: "40", atMs: T0 + 20 }));
-  // Verify coach forging independentEligible=true fails server-side validation
-  const forgedCoach = structuredClone(cur);
-  forgedCoach.coach.firstAttempt.independentEligible = true;
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", s1.version, forgedCoach, req2),
-    /invalid rates learning state/,
-  );
-  cur = ok(advanceRatesSession(cur, { type: "continue", atMs: T0 + 30 }));
-  cur = ok(advanceRatesSession(cur, { type: "submit_answer", value: "27", atMs: T0 + 40 }));
-  cur = ok(advanceRatesSession(cur, { type: "continue", atMs: T0 + 50 }));
-  cur = ok(advanceRatesSession(cur, { type: "start_review", atMs: T1 }));
-  const sOpenRev = await sync("save", "rates-hour-v1", s1.version, cur, req2);
-  assert.notEqual(sOpenRev.version, s1.version);
-
-  // Stale CAS write rejected
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", s1.version, cur, req3),
-    /conflict/,
-  );
-
-  // Cannot rewrite completed coach/application firstAttempt
-  const rewriteApp = structuredClone(cur);
-  rewriteApp.application.firstAttempt.submitted = "99";
-  rewriteApp.application.firstAttempt.correct = false;
-  rewriteApp.application.firstAttempt.independentSuccess = false;
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", sOpenRev.version, rewriteApp, req3),
-    /first attempt conflict/,
-  );
-
-  // Legitimate completion of the UNFINISHED review slot IS permitted!
-  const finishedRev = ok(
-    advanceRatesSession(cur, { type: "submit_answer", value: "36", atMs: T1 + 10 }),
-  );
-  const sDoneRev = await sync("save", "rates-hour-v1", sOpenRev.version, finishedRev, req3);
-  assert.equal(sDoneRev.state.reviews[0].firstAttempt.submitted, "36");
-  // Idempotent retry on update after dropped response
-  assert.equal(
-    (await sync("save", "rates-hour-v1", sOpenRev.version, finishedRev, req3)).version,
-    sDoneRev.version,
-  );
-  // Cannot rewrite the NOW-completed review firstAttempt
-  const rewriteRev = structuredClone(finishedRev);
-  rewriteRev.reviews[0].firstAttempt.submitted = "12";
-  rewriteRev.reviews[0].firstAttempt.correct = false;
-  rewriteRev.reviews[0].firstAttempt.independentSuccess = false;
-  rewriteRev.streak = 0;
-  rewriteRev.dueDay = finishedRev.reviews[0].firstAttempt.day + 1;
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", sDoneRev.version, rewriteRev, req4),
-    /review first attempt conflict/,
-  );
-
-  // Cannot shrink exposure.priorItemIds or downgrade unknown -> known
-  const shrinkExp = ok(
-    createRatesSession({
-      owner: `account:${userB}`,
-      atMs: T0,
-      sessionId: "rates-userb-0001",
-      priorExposure: { status: "known", itemIds: ["SYNTH-RATE-APP-1"] },
-    }),
-  );
-  await asRole(userB);
-  const sb1 = await sync("save", "rates-hour-v1", null, shrinkExp, req1);
-  const dropped = structuredClone(shrinkExp);
-  dropped.exposure.priorItemIds = [];
-  await assert.rejects(
-    () => sync("save", "rates-hour-v1", sb1.version, dropped, req2),
-    /exposure history shrink/,
-  );
-
-  // think-v1 track: append-only moves + stable eventIds + rejection of rewritten history
-  await asRole(userA);
-  let book = record(emptyBook(), "times25", [20818, "begin"]);
-  book = record(book, "times25", [20818, "answer", 1200, 3]);
-  const think1 = attachThinkEventIds(book);
-  const tSaved1 = await sync("save", "think-v1", null, think1, req4);
-  assert.equal(tSaved1.track_key, "think-v1");
-
-  let book2 = record(book, "times25", [20818, "next"]);
-  const think2 = attachThinkEventIds(book2, think1.eventIds);
-  const tSaved2 = await sync("save", "think-v1", tSaved1.version, think2, req5);
-  assert.equal(tSaved2.state.tracks.times25.length, 3);
-  assert.deepEqual(tSaved2.state.eventIds.times25.slice(0, 2), think1.eventIds.times25);
-
-  const tamperedThink = structuredClone(think2);
-  tamperedThink.tracks.times25[1] = [20818, "answer", 999, 3];
-  await assert.rejects(
-    () => sync("save", "think-v1", tSaved2.version, tamperedThink, req1),
-    /think event conflict/,
-  );
-
-  const tamperedEventId = structuredClone(think2);
-  tamperedEventId.eventIds.times25[0] = "other-id";
-  await assert.rejects(
-    () => sync("save", "think-v1", tSaved2.version, tamperedEventId, req1),
-    /think event id conflict/,
-  );
-
-  // Verify rc1_backups remains completely independent and writable
+  // Verify rc1_backups works before and after RC4 operations
   const rc1State = {
     schema: 1,
     revision: 0,
@@ -265,13 +139,210 @@ try {
     memory: {},
     guided: false,
   };
-  const rc1Res = await one("select public.witlap_rc1_sync('save', null, $1) v", [
-    JSON.stringify(rc1State),
-  ]);
+  const rc1Res = await one("select public.witlap_rc1_sync('save', null, $1) v", [JSON.stringify(rc1State)]);
   assert.ok(rc1Res.version);
 
+  // Guest session rejected until explicitly rebound; guest original remains untouched
+  const guestSession = ok(createRatesSession({ owner: "guest", atMs: T0, sessionId: "rates-guest-0001" }));
+  const guestBefore = JSON.stringify(guestSession);
+  await assert.rejects(() => sync("save", "rates-hour-v1", null, guestSession, req1), /invalid rates learning state/);
+  const copied = rebindGuestRatesSession(guestSession, `account:${userA}`);
+  assert.equal(copied.ok, true);
+  assert.equal(JSON.stringify(guestSession), guestBefore);
+  assert.equal(copied.accountCopy.source.owner, `account:${userA}`);
+
+  // Reject PII, forged coach credit, impossible calendar date, mismatched lap outcome
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", null, { ...copied.accountCopy, email: "a@example.invalid" }, req1),
+    /invalid rates learning state/,
+  );
+  const badLapSource = {
+    ...copied.accountCopy,
+    source: {
+      kind: "lap",
+      owner: `account:${userA}`,
+      synthetic: true,
+      date: "2026-02-30",
+      release: "a".repeat(64),
+      itemId: "SIM-Q-AE",
+      itemVersion: 1,
+      method: "opAE",
+      slot: 5,
+      mappingId: "M1",
+      reusesCoachItem: true,
+      outcome: "unresolved_incorrect",
+      first: "12",
+      final: "12",
+      key: "40",
+      corrected: false,
+      help: false,
+      reread: false,
+    },
+  };
+  await assert.rejects(() => sync("save", "rates-hour-v1", null, badLapSource, req1), /invalid rates learning state/);
+  badLapSource.source.date = "2026-12-31";
+  badLapSource.source.outcome = "corrected_after_first_miss";
+  await assert.rejects(() => sync("save", "rates-hour-v1", null, badLapSource, req1), /invalid rates learning state/);
+
+  // Two simulated devices for User A sharing real PGlite database via createLearningSyncAdapter
+  const metaDev1 = createMemoryMetaStore();
+  const metaDev2 = createMemoryMetaStore();
+  let dropOnce = true;
+  const dev1 = createLearningSyncAdapter({
+    owner: `account:${userA}`,
+    metaStore: metaDev1,
+    transport: makeTransport(userA, {
+      afterSave() {
+        if (dropOnce) {
+          dropOnce = false;
+          throw Error("network reset after commit");
+        }
+      },
+    }),
+  });
+  const dev2 = createLearningSyncAdapter({
+    owner: `account:${userA}`,
+    metaStore: metaDev2,
+    transport: makeTransport(userA),
+  });
+
+  // 1) First save with lost response after DB commit -> retry recovers exact committed version idempotently
+  const saved1 = await dev1.save("rates-hour-v1", copied.accountCopy);
+  assert.equal(saved1.ok, true);
+  assert.equal(saved1.attempts, 2);
+
+  // 2) JSON key order cannot cause false idempotency conflict
+  const keyReorderedRetry = await sync(
+    "save",
+    "rates-hour-v1",
+    null,
+    reverseKeys(copied.accountCopy),
+    saved1.requestId,
+  );
+  assert.equal(keyReorderedRetry.version, saved1.envelope.version);
+
+  // 3) Changed payload with same requestId fails closed
+  const advanced1 = ok(advanceRatesSession(copied.accountCopy, { type: "declare_guess", value: "smaller", atMs: T0 + 10 }));
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", null, advanced1, saved1.requestId),
+    /request id conflict/,
+  );
+
+  // 4) Simulated simultaneous first save from dev2 (expected=null) fails closed with conflict
+  const simFirstRace = await dev2.save("rates-hour-v1", advanced1, { expectedVersion: null });
+  assert.equal(simFirstRace.ok, false);
+  assert.equal(simFirstRace.code, "conflict");
+
+  // 5) User B cannot read or overwrite User A's rows
+  const devB = createLearningSyncAdapter({
+    owner: `account:${userB}`,
+    transport: makeTransport(userB),
+  });
+  assert.equal((await devB.read("rates-hour-v1")).envelope, null);
+  const crossSave = await devB.save("rates-hour-v1", advanced1, { expectedVersion: saved1.envelope.version });
+  assert.equal(crossSave.ok, false);
+  assert.equal(crossSave.code, "owner_mismatch");
+
+  // 6) dev2 restores User A's state, advances to unfinished open review, saves
+  const r2 = await dev2.restore("rates-hour-v1", null);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.action, "download");
+  let cur = r2.state;
+  cur = ok(advanceRatesSession(cur, { type: "declare_guess", value: "smaller", atMs: T0 + 10 }));
+  cur = ok(advanceRatesSession(cur, { type: "submit_answer", value: "40", atMs: T0 + 20 }));
+  const forgedCoach = structuredClone(cur);
+  forgedCoach.coach.firstAttempt.independentEligible = true;
+  await assert.rejects(() => sync("save", "rates-hour-v1", r2.version, forgedCoach, req2), /invalid rates learning state/);
+  cur = ok(advanceRatesSession(cur, { type: "continue", atMs: T0 + 30 }));
+  cur = ok(advanceRatesSession(cur, { type: "submit_answer", value: "27", atMs: T0 + 40 }));
+  cur = ok(advanceRatesSession(cur, { type: "continue", atMs: T0 + 50 }));
+  cur = ok(advanceRatesSession(cur, { type: "start_review", atMs: T1 }));
+  const savedOpen = await dev2.save("rates-hour-v1", cur);
+  assert.equal(savedOpen.ok, true);
+
+  // 7) Intervening write from dev2 blocks stale dev1 write with PT409 (preserving dev2's row)
+  const staleWrite = await dev1.save("rates-hour-v1", advanced1);
+  assert.equal(staleWrite.ok, false);
+  assert.equal(staleWrite.code, "conflict");
+
+  // 8) dev1 restores, legitimately completes unfinished review slot, saves
+  const r1 = await dev1.restore("rates-hour-v1", null);
+  assert.equal(r1.ok, true);
+  const finishedRev = ok(advanceRatesSession(r1.state, { type: "submit_answer", value: "36", atMs: T1 + 10 }));
+  const savedDone = await dev1.save("rates-hour-v1", finishedRev);
+  assert.equal(savedDone.ok, true);
+  assert.equal(savedDone.envelope.state.reviews[0].firstAttempt.submitted, "36");
+
+  // 9) Attempting to rewrite completed review attempt or exposure history is rejected
+  const rewriteRev = structuredClone(finishedRev);
+  rewriteRev.reviews[0].firstAttempt.submitted = "12";
+  rewriteRev.reviews[0].firstAttempt.correct = false;
+  rewriteRev.reviews[0].firstAttempt.independentSuccess = false;
+  rewriteRev.streak = 0;
+  rewriteRev.dueDay = finishedRev.reviews[0].firstAttempt.day + 1;
+  await asRole(userA);
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", savedDone.envelope.version, rewriteRev, req3),
+    /review first attempt conflict/,
+  );
+
+  // 10) User B exposure shrink rejected
+  await asRole(userB);
+  const bExp = ok(
+    createRatesSession({
+      owner: `account:${userB}`,
+      atMs: T0,
+      sessionId: "rates-userb-0001",
+      priorExposure: { status: "known", itemIds: ["SYNTH-RATE-APP-1"] },
+    }),
+  );
+  const sb1 = await sync("save", "rates-hour-v1", null, bExp, req1);
+  const dropped = structuredClone(bExp);
+  dropped.exposure.priorItemIds = [];
+  await assert.rejects(() => sync("save", "rates-hour-v1", sb1.version, dropped, req2), /exposure history shrink/);
+
+  // 11) think-v1: legacy book without eventIds saved, then upgraded to stable eventIds across two devices
+  await asRole(userA);
+  let legacyBook = record(emptyBook(), "times25", [20818, "begin"]);
+  legacyBook = record(legacyBook, "times25", [20818, "answer", 1200, 3]);
+  // Invalid think day > 100000 rejected
+  await assert.rejects(
+    () => sync("save", "think-v1", null, { version: 1, tracks: { times25: [[100001, "begin"]] } }, req4),
+    /invalid think learning state/,
+  );
+  // Invalid reflect issue > 2 rejected
+  await assert.rejects(
+    () => sync("save", "think-v1", null, { version: 1, tracks: { times25: [[20818, "begin"], [20818, "reflect", 5]] } }, req4),
+    /invalid think learning state/,
+  );
+  const tLegacy = await dev1.save("think-v1", legacyBook, { expectedVersion: null });
+  assert.equal(tLegacy.ok, true);
+  let book2 = record(legacyBook, "times25", [20818, "next"]);
+  const withIds = attachThinkEventIds(book2);
+  const tUpgraded = await dev1.save("think-v1", withIds);
+  assert.equal(tUpgraded.ok, true);
+  const dev2Think = await dev2.restore("think-v1", legacyBook);
+  assert.equal(dev2Think.ok, true);
+  assert.equal(dev2Think.action, "download");
+  assert.deepEqual(dev2Think.state.eventIds, withIds.eventIds);
+
+  // Rewriting a move or eventId rejected
+  const tamperedThink = structuredClone(withIds);
+  tamperedThink.tracks.times25[1] = [20818, "answer", 999, 3];
+  await asRole(userA);
+  await assert.rejects(() => sync("save", "think-v1", tUpgraded.envelope.version, tamperedThink, req5), /think event conflict/);
+  const tamperedId = structuredClone(withIds);
+  tamperedId.eventIds.times25[0] = "changed-id";
+  await assert.rejects(() => sync("save", "think-v1", tUpgraded.envelope.version, tamperedId, req5), /think event id conflict/);
+
+  // Verify explicit post-apply rollback DDL drops RC4 cleanly and preserves rc1_backups
+  await db.exec("reset role;" + rollbackSql);
+  assert.equal(await one("select to_regclass('witlap_private.learning_backups') is null v"), true);
+  await asRole(userA);
+  assert.equal((await one("select public.witlap_rc1_sync('read', null, null) v")).version, rc1Res.version);
+
   console.log(
-    "PASS RC4 learning sync DB: rollback, anon denial, zero direct writes, two-account isolation, guest rejection, CAS, idempotent retry, immutability, unfinished review completion, think-v1 eventIds and rc1_backups coexistence",
+    "PASS RC4 end-to-end DB + adapter: rollback, anon/empty-JWT denial, zero direct writes, two-device sync/restore, lost-response idempotency, key-order invariance, recycled requestId conflict, simulated simultaneous first save, two-account isolation, guest copy preserving original, invalid nested/date/outcome checks, immutability, unfinished review completion, legacy think-v1 upgrade to eventIds, and explicit post-apply rollback preserving rc1_backups",
   );
 } finally {
   await db.close();

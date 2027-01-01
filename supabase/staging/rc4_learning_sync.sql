@@ -39,6 +39,17 @@ language sql immutable set search_path = '' as $$
   select floor((ms::numeric + 19800000) / 86400000)::bigint;
 $$;
 
+create function witlap_private.learning_is_valid_date(d text) returns boolean
+language plpgsql immutable set search_path = '' as $$
+declare dt date;
+begin
+  if d is null or d !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then return false; end if;
+  dt := to_date(d, 'YYYY-MM-DD');
+  return to_char(dt, 'YYYY-MM-DD') = d;
+exception when others then
+  return false;
+end $$;
+
 create function witlap_private.learning_is_id_array(v jsonb, max_len int, pat text) returns boolean
 language plpgsql immutable set search_path = '' as $$
 declare n int; uniq int;
@@ -304,7 +315,7 @@ begin
       return false;
     end if;
     if jsonb_typeof(src -> 'synthetic') <> 'boolean'
-      or (src ->> 'date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+      or not witlap_private.learning_is_valid_date(src ->> 'date')
       or (src ->> 'release') !~ '^[a-f0-9]{64}$'
       or (src ->> 'itemId') !~ '^(SIM-[A-Z0-9-]{1,50}|[A-Za-z][A-Za-z0-9_-]{0,63})$'
       or jsonb_typeof(src -> 'itemVersion') <> 'number'
@@ -326,7 +337,11 @@ begin
     if ((src ->> 'first') = (src ->> 'key')) and ((src ->> 'final') = (src ->> 'key')) then
       return false;
     end if;
-    if ((src ->> 'corrected')::boolean) <> ((src ->> 'first') <> (src ->> 'key') and (src ->> 'final') = (src ->> 'key')) then
+    if ((src ->> 'outcome') = 'corrected_after_first_miss') <> ((src ->> 'first') <> (src ->> 'key') and (src ->> 'final') = (src ->> 'key'))
+      or ((src ->> 'outcome') = 'changed_to_incorrect') <> ((src ->> 'first') = (src ->> 'key') and (src ->> 'final') <> (src ->> 'key'))
+      or ((src ->> 'outcome') = 'unresolved_incorrect') <> ((src ->> 'first') <> (src ->> 'key') and (src ->> 'final') <> (src ->> 'key'))
+    then return false; end if;
+    if ((src ->> 'corrected')::boolean) <> ((src ->> 'outcome') = 'corrected_after_first_miss') then
       return false;
     end if;
     reuses_coach := (src ->> 'reusesCoachItem')::boolean;
@@ -506,7 +521,7 @@ begin
       if jsonb_typeof(m) <> 'array' or jsonb_array_length(m) not between 2 and 4 then return false; end if;
       if jsonb_typeof(m -> 0) <> 'number' or (m ->> 0) !~ '^(0|[1-9][0-9]{0,5})$' then return false; end if;
       cur_day := (m ->> 0)::bigint;
-      if cur_day < prev_day then return false; end if;
+      if cur_day > 100000 or cur_day < prev_day then return false; end if;
       prev_day := cur_day;
       if jsonb_typeof(m -> 1) <> 'string' or not ((m ->> 1) = any(allowed_actions)) then return false; end if;
       act := m ->> 1;
@@ -520,6 +535,7 @@ begin
       if expected_len >= 3 and (jsonb_typeof(m -> 2) <> 'number' or (m ->> 2) !~ '^(0|[1-9][0-9]{0,5})$') then
         return false;
       end if;
+      if act = 'reflect' and (m ->> 2)::int > 2 then return false; end if;
       if expected_len = 4 and (jsonb_typeof(m -> 3) <> 'number' or (m ->> 3) !~ '^[0-3]$') then
         return false;
       end if;
@@ -681,6 +697,7 @@ end $$;
 revoke all on function witlap_private.learning_is_uint6(jsonb) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_is_safe_ms(jsonb) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_ist_day(bigint) from public, anon, authenticated, service_role;
+revoke all on function witlap_private.learning_is_valid_date(text) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_is_id_array(jsonb, int, text) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_validate_rates_attempt(jsonb, text, boolean, text, jsonb) from public, anon, authenticated, service_role;
 revoke all on function witlap_private.learning_validate_rates_slot(jsonb, text, boolean, text, bigint, bigint) from public, anon, authenticated, service_role;

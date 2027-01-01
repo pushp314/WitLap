@@ -932,6 +932,38 @@ test("Dept B regressions: standalone coach never gets independent credit, all sc
   assert.ok(expErr instanceof RatesConflictError);
   assert.equal(expErr.detail.reason, "exposure_conflict");
 
+  // Tampering a completed attempt in the same session MUST fail closed (history_conflict)
+  await s2Store.open(db, "guest");
+  const tamperedSame = clone(first);
+  tamperedSame.application.firstAttempt.submitted = "99";
+  tamperedSame.application.firstAttempt.correct = false;
+  tamperedSame.application.firstAttempt.independentSuccess = false;
+  let histErr = null;
+  try {
+    await s2Store.save(tamperedSame);
+  } catch (e) {
+    histErr = e;
+  }
+  assert.ok(histErr instanceof RatesConflictError);
+  assert.equal(histErr.detail.reason, "history_conflict");
+
+  // Even when stored session is null, a persisted exposureLedger still blocks fake freshness
+  db.raw.set("rates-v1:ledger-only", {
+    schema: RATES_STORE_SCHEMA,
+    owner: "ledger-only",
+    revision: 2,
+    session: null,
+    exposureKnown: true,
+    exposureLedger: [SYNTHETIC_APPLICATION_PROBLEM.id],
+  });
+  const ledgerOnlyStore = new RatesStore();
+  await ledgerOnlyStore.open(db, "ledger-only");
+  const fakeFresh = mustOk(createRatesSession({ owner: "ledger-only", atMs: T_JAN01_2355_IST, sessionId: "session-ledgeronly-01" }));
+  await assert.rejects(
+    () => ledgerOnlyStore.save(fakeFresh),
+    (e) => e instanceof RatesConflictError && e.detail.reason === "exposure_conflict",
+  );
+
   // Reopen properly and create a second session seeded with the owner's exposure ledger
   await s2Store.open(db, "guest");
   let second = mustOk(s2Store.createSession({ atMs: T_JAN01_2355_IST, sessionId: "session-second-02" }));

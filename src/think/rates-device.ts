@@ -29,7 +29,12 @@ export type RatesStoreRecord = {
   exposureLedger: string[];
 };
 
-export type RatesConflictReason = "stale" | "corrupt" | "owner_mismatch" | "exposure_conflict";
+export type RatesConflictReason =
+  | "stale"
+  | "corrupt"
+  | "owner_mismatch"
+  | "exposure_conflict"
+  | "history_conflict";
 
 export type RatesConflictDetail = {
   reason: RatesConflictReason;
@@ -153,9 +158,43 @@ function checkCrossSessionExposure(
   stored: RatesStoreRecord,
   candidate: RatesSession,
 ): boolean {
-  if (!stored.session || candidate.sessionId === stored.session.sessionId) return true;
+  if (stored.session && candidate.sessionId === stored.session.sessionId) return true;
   if (!stored.exposureKnown && candidate.exposure.status !== "unknown") return false;
   return stored.exposureLedger.every((id) => candidate.exposure.priorItemIds.includes(id));
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function checkSlotMonotonic(prev: RatesSession["coach"], next: RatesSession["coach"]): boolean {
+  if (prev.itemId !== next.itemId) return false;
+  if (prev.openedAtMs !== null && (next.openedAtMs !== prev.openedAtMs || next.openedDay !== prev.openedDay)) return false;
+  if (next.hintsUsed < prev.hintsUsed || (prev.revealed && !next.revealed)) return false;
+  if (prev.firstAttempt !== null && !sameJson(prev.firstAttempt, next.firstAttempt)) return false;
+  if (prev.retry !== null && !sameJson(prev.retry, next.retry)) return false;
+  return true;
+}
+
+function checkSameSessionMonotonic(prev: RatesSession | null, next: RatesSession): boolean {
+  if (!prev || prev.sessionId !== next.sessionId) return true;
+  if (
+    !sameJson(prev.source, next.source) ||
+    prev.startedAtMs !== next.startedAtMs ||
+    prev.startedDay !== next.startedDay ||
+    next.lastAtMs < prev.lastAtMs ||
+    next.seq < prev.seq ||
+    (prev.exposure.status === "unknown" && next.exposure.status !== "unknown") ||
+    !prev.exposure.priorItemIds.every((id) => next.exposure.priorItemIds.includes(id)) ||
+    (prev.declaredGuess !== null && next.declaredGuess !== prev.declaredGuess) ||
+    (prev.completedAtMs !== null && (next.completedAtMs !== prev.completedAtMs || next.completedDay !== prev.completedDay)) ||
+    !checkSlotMonotonic(prev.coach, next.coach) ||
+    !checkSlotMonotonic(prev.application, next.application) ||
+    next.reviews.length < prev.reviews.length
+  ) {
+    return false;
+  }
+  return prev.reviews.every((slot, i) => checkSlotMonotonic(slot, next.reviews[i]));
 }
 
 export class RatesStore {
@@ -376,6 +415,18 @@ export class RatesStore {
             tx.abort();
             return;
           }
+          if (!checkSameSessionMonotonic(parsed.record.session, candidate)) {
+            conflict = {
+              reason: "history_conflict",
+              owner,
+              localRevision: expectedRevision,
+              storedRevision: parsed.record.revision,
+              local: structuredClone(candidate),
+              stored: parsed.record.session ? structuredClone(parsed.record.session) : null,
+            };
+            tx.abort();
+            return;
+          }
           const merged = mergeLedgers(parsed.record.exposureLedger, collectExposedItemIds(candidate));
           if (!merged) {
             conflict = {
@@ -423,19 +474,30 @@ export class RatesStore {
         this.lastConflict = detail;
         throw new RatesConflictError(detail);
       }
-      if (
-        this.session &&
-        candidate.sessionId !== this.session.sessionId &&
-        (!this.exposureKnown && candidate.exposure.status !== "unknown" ||
-          !this.exposureLedger.every((id) => candidate.exposure.priorItemIds.includes(id)))
-      ) {
+      if (!checkCrossSessionExposure(
+        { schema: RATES_STORE_SCHEMA, owner, revision: this.revision, session: this.session, exposureKnown: this.exposureKnown, exposureLedger: this.exposureLedger },
+        candidate,
+      )) {
         const detail: RatesConflictDetail = {
           reason: "exposure_conflict",
           owner,
           localRevision: expectedRevision,
           storedRevision: this.revision,
           local: structuredClone(candidate),
-          stored: structuredClone(this.session),
+          stored: this.session ? structuredClone(this.session) : null,
+        };
+        this.locked = true;
+        this.lastConflict = detail;
+        throw new RatesConflictError(detail);
+      }
+      if (!checkSameSessionMonotonic(this.session, candidate)) {
+        const detail: RatesConflictDetail = {
+          reason: "history_conflict",
+          owner,
+          localRevision: expectedRevision,
+          storedRevision: this.revision,
+          local: structuredClone(candidate),
+          stored: this.session ? structuredClone(this.session) : null,
         };
         this.locked = true;
         this.lastConflict = detail;
