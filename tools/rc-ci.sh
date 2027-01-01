@@ -6,6 +6,7 @@ node tools/preview.mjs
 node tools/database.mjs
 node tools/v5-db.mjs
 node tools/rc-db.mjs
+node tools/learning-db.mjs
 node --experimental-strip-types tools/v5-shadow.mjs
 if [ -n "${B012_CASES:-}" ]; then
   node --experimental-strip-types tools/verify-b012.mjs "$B012_CASES"
