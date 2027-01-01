@@ -5,6 +5,7 @@ import {
   lesson,
   lessons,
   progress,
+  recommend,
   record,
   replay,
   numberAnswer,
@@ -127,9 +128,9 @@ export function createLab(h: Host) {
       '<section class="panel">' +
       "<h2>Free membership</h2><p>Daily Lap streak · " +
       count +
-      " days<br>Lessons completed · " +
+      " days<br>Multiplication lessons completed · " +
       complete.length +
-      "<br>Reviews due · " +
+      "<br>Multiplication reviews due · " +
       due.length +
       "</p>" +
       due.map((x) => b("lab:open:" + x.id, "Return to " + x.title)).join("") +
@@ -147,7 +148,7 @@ export function createLab(h: Host) {
       toggle("dark", "Dark appearance") +
       ("vibrate" in navigator ? toggle("haptic", "Tap feedback") : "") +
       "</details>" +
-      "<details><summary>Data, privacy &amp; help</summary><p>Profiles are private. This browser keeps lesson attempts separately for each profile. The Daily Lap backup excludes the Skill Dojo log, settings and notebook work.</p>" +
+      "<details><summary>Data, privacy &amp; help</summary><p>Profiles are private. This browser keeps lesson attempts separately for each profile. The Daily Lap backup excludes lesson logs, settings and notebook work. One-hour results stay here and can be downloaded separately from Progress.</p>" +
       b("lab:export", "Download lesson log") +
       (owner.startsWith("account:")
         ? b("lab:import", "Copy missing guest lessons")
@@ -159,7 +160,7 @@ export function createLab(h: Host) {
   };
   function plans() {
     h.panel(
-      "<h2>Choose how you practise</h2><h3>Free</h3><p>Daily Lap, four techniques, feedback, progress and reviews. Practise again whenever you like.</p><h3>Premium concept</h3><p>Explore a mixed set that asks you to switch methods. Extended collections and reading benefits are proposals.</p><p>Preview only. Payments are unavailable. No account access changes.</p>" +
+      "<h2>Choose how you practise</h2><h3>Free</h3><p>Daily Lap, four multiplication techniques, one-hour practice, feedback, progress and reviews. Practise again whenever you like.</p><h3>Premium concept</h3><p>Explore a mixed set that asks you to switch methods. Extended collections and reading benefits are proposals.</p><p>Preview only. Payments are unavailable. No account access changes.</p>" +
         b("lab:preview", "Try a mixed set", "cta"),
     );
   }
@@ -382,6 +383,8 @@ export function createLab(h: Host) {
     extra,
     about,
     busy: () => busy,
+    nextLesson: () => (j.locked ? null : recommend(j.book, today())),
+    evidence: () => (j.locked ? [] : progress(j.book, today())),
     insights: () => warning() + (j.locked ? "" : insights(j.book)),
     suggestion: () => warning() + (j.locked ? "" : suggestion(j.book)),
   };

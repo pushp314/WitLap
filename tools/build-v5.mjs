@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 const dir = ".wrangler/v5";
 fs.mkdirSync(dir, { recursive: true });
 const source = (name) => fs.readFileSync("src/v5/" + name, "utf8");
@@ -56,6 +56,14 @@ shell["/v5/connect.js"] = [
   "text/javascript; charset=utf-8",
   await bundle("src/rc/connect.ts"),
 ];
+// Minify before fingerprinting so a cache identity always names the served bytes.
+shell["/v5/style.css"][1] = (
+  await transform(shell["/v5/style.css"][1], {
+    loader: "css",
+    minify: true,
+    target: "es2022",
+  })
+).code;
 const stamp = createHash("sha256")
   .update(JSON.stringify(shell) + source("sw.js"))
   .digest("hex")
@@ -94,13 +102,28 @@ const buildInfo = {
     (dirty ? "-local" : "") +
     (Object.keys(lesson).length ? "-media" : ""),
 };
+// Z85 packs four gzip bytes into five printable characters. Pad the
+// last group only and keep the original length for the Worker decoder.
+const alphabet =
+  "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
+const compressed = gzipSync(JSON.stringify(shell), { level: 9 });
+const aligned = Buffer.alloc(Math.ceil(compressed.length / 4) * 4);
+compressed.copy(aligned);
+let packed = "";
+for (let i = 0; i < aligned.length; i += 4) {
+  let value = aligned.readUInt32BE(i),
+    group = "";
+  for (let digit = 0; digit < 5; digit++) {
+    group = alphabet[value % 85] + group;
+    value = Math.floor(value / 85);
+  }
+  packed += group;
+}
 fs.writeFileSync(dir + "/version.json", JSON.stringify(buildInfo) + "\n");
 fs.writeFileSync(
   dir + "/files.js",
   "export const shell=" +
-    JSON.stringify(
-      gzipSync(JSON.stringify(shell), { level: 9 }).toString("base64"),
-    ) +
+    JSON.stringify({ alphabet, packed, size: compressed.length }) +
     ",lesson=" +
     JSON.stringify(lesson) +
     ",buildInfo=" +

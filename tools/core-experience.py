@@ -1,0 +1,181 @@
+"""Start an isolated loopback guest shell after the V5 build. Synthetic lesson and time only."""
+import os, subprocess, atexit, json
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+
+root = "http://127.0.0.1:5209/v5/"
+def start():
+    process=subprocess.Popen(["node","--experimental-strip-types","tools/v5-local.mjs","--rc","--guest-assets","--hour-fixture"],env={**os.environ,"TEST_PORT":"5209"},stdout=subprocess.PIPE,text=True)
+    atexit.register(stop,process)
+    assert "5209" in process.stdout.readline()
+    return process
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        process.wait()
+
+out = Path(os.environ.get("V5_EVIDENCE", "../ux-qa"))
+out.mkdir(exist_ok=True)
+with sync_playwright() as browsers:
+    for engine in ("chromium", "webkit"):
+        if not os.getenv(engine.upper()):
+            print("SKIP",engine)
+            continue
+        server=start()
+        browser=getattr(browsers,engine).launch(executable_path=os.environ[engine.upper()])
+        ctx=browser.new_context(viewport={"width":390,"height":844},reduced_motion="reduce",has_touch=True,is_mobile=True)
+        errors=[]
+        ctx.on("page",lambda page: page.on("pageerror",lambda e: errors.append(str(e))))
+        ctx.set_default_timeout(5500)
+        axe=engine=="chromium" and os.getenv("AXE_JS")
+        if axe: ctx.add_init_script(path=axe)
+        p=ctx.new_page()
+
+        def el(key):
+            return p.locator('[data-a="'+key+'"]:visible').first
+        def go(key):
+            el(key).click()
+        def submit(n):
+            p.fill("#hour-value",str(n))
+            p.press("#hour-value","Enter")
+        def shot(name,scan=True):
+            p.evaluate("document.fonts.ready")
+            assert p.evaluate("document.documentElement.scrollWidth<=innerWidth+1"),name
+            p.screenshot(path=out/(engine+"-"+name+".png"))
+            if scan and axe:
+                bad=p.evaluate("""async()=> (await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}})).violations.map(v=>[v.id,v.nodes.map(n=>n.target)])""")
+                assert not bad,(name,bad)
+            print(engine,name,"pass",flush=True)
+        p.goto(root)
+        el("start").wait_for()
+        for w in [320,345,390,820,1440]:
+            p.set_viewport_size({"width":w,"height":844})
+            shot("front-"+str(w),w==390)
+        p.set_viewport_size({"width":390,"height":844})
+        for action in ["start","answer:A","keep","advance","read","answer:No","advance"]:
+            go(action)
+        p.fill("#digits","37")
+        p.press("#digits","Enter")
+        for action in ["advance","answer:Yes","keep","advance"]:
+            go(action)
+        p.fill("#digits","60")
+        p.press("#digits","Enter")
+        go("advance")
+        el("hour:repair").wait_for()
+        assert p.locator("main button.cta").count()==1
+        shot("repair")
+        go("hour:repair")
+        el("hour:unsure").wait_for()
+        shot("guess")
+        go("hour:unsure")
+        slider=p.locator("#duration-range")
+        slider.focus()
+        p.keyboard.press("ArrowLeft")
+        p.keyboard.press("ArrowLeft")
+        expect(p.locator("#duration")).to_contain_text("60 min")
+        assert p.locator(".time-parts .lit").count()==4
+        shot("blocks")
+        p.fill("#hour-value","50")
+        go("hour:hint")
+        expect(el("hour:hint")).to_contain_text("Another")
+        expect(p.locator("#hour-value")).to_have_value("50")
+        go("hour:hint")
+        expect(p.locator("#duration")).to_contain_text("40 km")
+        for w in [320,345,390,820,1440]:
+            p.set_viewport_size({"width":w,"height":844})
+            shot("hint-"+str(w),w==320)
+        p.set_viewport_size({"width":390,"height":844})
+        submit(50)
+        expect(p.locator(".attempt")).to_contain_text("missed")
+        shot("miss")
+        p.locator(".reflect > summary").click()
+        p.get_by_text("I used minutes as hours",exact=True).click()
+        expect(p.locator(".reflect")).to_contain_text("half an hour")
+        shot("reflect")
+        go("hour:reveal")
+        p.locator(".method").wait_for()
+        submit(40)
+        expect(p.locator(".attempt")).to_contain_text("correct after solution")
+        go("hour:next")
+        expect(p.locator("main")).to_contain_text("18 litres")
+        assert not p.locator(".time-board,.method").count()
+        shot("tank")
+        p.reload()
+        el("hour:open").wait_for()
+        go("hour:open")
+        expect(p.locator("main")).to_contain_text("18 litres")
+        submit(27)
+        expect(p.locator(".method")).to_contain_text("27 litres/h")
+        assert p.locator(".time-parts .lit").count()==3
+        shot("extension")
+        go("hour:next")
+        expect(p.locator(".hour-proof")).to_contain_text("Correct on your own")
+        assert not el("hour:review").count()
+        shot("summary")
+        go("hour:exit")
+        go("page:2")
+        expect(p.locator(".hour-proof")).to_contain_text("None yet")
+        with p.expect_download() as result:
+            go("hour:export")
+        export=json.loads(result.value.path().read_text())
+        assert export["application"]["independentSuccess"] and not export["coach"]["countedAsIndependent"]
+        assert "owner" not in export and not export["promotion"]
+        p.evaluate("()=>{const now=Date.now;Date.now=()=>now()+86400000}")
+        go("page:0")
+        go("hour:open")
+        expect(p.locator("main")).to_contain_text("42 trays")
+        shot("review")
+        p.locator(".guess input").check()
+        submit(36)
+        go("hour:next")
+        expect(p.locator(".hour-proof")).to_contain_text("1 with help or guessed")
+        go("page:3")
+        p.locator("details").filter(has_text="Learning & appearance").locator("summary").first.click()
+        go("lab:toggle:dark")
+        go("page:4")
+        go("hour:open")
+        p.locator(".hour-proof").wait_for()
+        shot("dark")
+        go("page:3")
+        p.locator("details").filter(has_text="Learning & appearance").locator("summary").first.click()
+        go("lab:toggle:large")
+        go("page:0")
+        p.set_viewport_size({"width":320,"height":640})
+        shot("dark-large-result")
+        assert not errors,errors
+        ctx.close()
+        ctx=browser.new_context()
+        if axe: ctx.add_init_script(path=axe)
+        p=ctx.new_page()
+        p.set_default_timeout(6000)
+        p.goto(root)
+        go("hour:open")
+        el("hour:smaller").wait_for()
+        second=ctx.new_page()
+        second.goto(root)
+        second.locator('[data-a="hour:open"]').first.click()
+        second.locator('[data-a="hour:equal"]').wait_for()
+        go("hour:smaller")
+        slider=p.locator("#duration-range")
+        slider.wait_for()
+        shot("desktop")
+        second.locator('[data-a="hour:equal"]').click()
+        expect(second.locator("main")).to_contain_text("unchanged")
+        second.close()
+        p.evaluate("navigator.serviceWorker.ready.then(r=>r.scope)")
+        assert p.evaluate("!!navigator.serviceWorker.controller")
+        stop(server)
+        p.reload()
+        go("hour:open")
+        slider.wait_for()
+        submit(40)
+        go("hour:next")
+        p.locator(".guess input").check()
+        go("hour:hint")
+        expect(el("hour:hint")).to_contain_text("Another")
+        assert p.locator(".guess input").is_checked()
+        submit(27)
+        go("hour:next")
+        expect(p.locator(".hour-proof")).to_contain_text("with help, marked as a guess")
+        print(engine,"PASS stale tab refused, offline resume, assisted guess")
+        browser.close()

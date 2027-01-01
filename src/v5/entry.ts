@@ -54,6 +54,7 @@ const date = (d: string) =>
     timeZone: "UTC",
   });
 const image = (name: string) => `<img class="pip" src="/${name}.webp" alt="">`;
+import { hourLesson } from "./experience/hour.ts";
 import { createLab } from "../think/lab.ts";
 import { lessons as techniques } from "../think/engine.ts";
 const dojo = createLab({
@@ -195,6 +196,24 @@ async function change(fn: (state: Profile) => void) {
     working = false;
   }
 }
+const inHour = () => page === 4 && history.state?.hour === true && !qa;
+const hour = hourLesson({
+  button,
+  safe,
+  render,
+  out,
+  active: inHour,
+  enter() {
+    dojo.setId("");
+    page = 4;
+    playing = false;
+    history.pushState({ page: 4, hour: true }, "", location.href);
+    render();
+  },
+  leave() {
+    history.back();
+  },
+});
 async function readProfile() {
   observed = undefined;
   try {
@@ -205,6 +224,7 @@ async function readProfile() {
     else vault.blocked = true;
   }
   await dojo.load(vault.db, user);
+  if (!qa) await hour.load(vault.db, user);
   actions();
 }
 async function refresh() {
@@ -248,6 +268,121 @@ function capacity() {
     button("export", "Download progress")
   );
 }
+function priority() {
+  const a = dojo.nextLesson(),
+    state = hour.status();
+  if (state === "resume" || (state === "due" && a?.action !== "resume"))
+    return {
+      id: "hour:open",
+      title: "Scale to one hour",
+      why:
+        state === "resume"
+          ? "Continue from your saved step."
+          : "Try a different problem from memory.",
+      label: state === "resume" ? "Resume lesson" : "Start review",
+    };
+  if (a && (a.action === "resume" || a.action === "review"))
+    return {
+      id: "lab:open:" + a.id,
+      title: a.title,
+      why: a.reason,
+      label: a.action === "resume" ? "Resume lesson" : "Start review",
+    };
+  return null;
+}
+function front() {
+  const focus = priority(),
+    lesson = dojo.nextLesson(),
+    rows = dojo.evidence(),
+    last = p.history[0];
+  const attempts = rows.reduce((n, r) => n + r.independentTried, 0),
+    correct = rows.reduce((n, r) => n + r.independent, 0);
+  const proof = attempts
+    ? correct + " of " + attempts + " on your own · Multiplication"
+    : last
+      ? "Last lap · " +
+        facts(last).initial +
+        "/5 first try · " +
+        facts(last).final +
+        "/5 final"
+      : hour.status() === "done"
+        ? "View your one-hour results"
+        : "Your first lap sets a starting point.";
+  const lap = packet
+    ? button("start", "Start my lap", focus ? "" : "cta")
+    : error
+      ? '<p role="status">' +
+        safe(error) +
+        "</p>" +
+        button("retry", "Try again")
+      : '<div class="skeleton" aria-label="Getting today’s lap"></div>';
+  const row = (id: string, title: string, desc: string, path: string) =>
+    '<button class="path" data-a="' +
+    safe(id) +
+    '"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="' +
+    path +
+    '"/></svg><span><b>' +
+    safe(title) +
+    "</b><small>" +
+    safe(desc) +
+    '</small></span><span aria-hidden="true">›</span></button>';
+  return (
+    '<div class="today"><div class="launch"><div class="tag">' +
+    (focus ? focus.label : "Daily Lap · 5 questions") +
+    '</div><div class="launch-head"><h1>' +
+    safe(focus?.title ?? "Think before you trust.") +
+    "</h1>" +
+    image("pip") +
+    "</div><p>" +
+    safe(
+      focus?.why ??
+        "Make your own call. Twice, Pip will offer advice that could be wrong.",
+    ) +
+    "</p>" +
+    (focus ? cta(focus.id, focus.label) : lap) +
+    "</div>" +
+    '<div class="next-set"><h2>Train a technique</h2>' +
+    (focus?.id === "hour:open"
+      ? row(
+          "page:1",
+          "More practice",
+          "Try a different skill",
+          "M3 5h18M3 12h18M3 19h18",
+        )
+      : row(
+          "hour:open",
+          "Scale to one hour",
+          hour.status() === "resume"
+            ? "Continue your saved lesson"
+            : hour.status() === "due"
+              ? "A new check is ready"
+              : hour.status() === "unavailable"
+                ? "Reload to check saved work"
+                : hour.status() === "done"
+                  ? "Review your results"
+                  : "Build a timeline with Pip",
+          "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M12 7v5l4 2",
+        )) +
+    (lesson && focus?.id !== "lab:open:" + lesson.id
+      ? row(
+          "lab:open:" + lesson.id,
+          lesson.title,
+          lesson.reason,
+          "M4 7h16M8 3v8m7 3 5 6m0-6-5 6M4 17h7",
+        )
+      : "") +
+    "<h2>How it’s going</h2>" +
+    row("page:2", "Your progress", proof, "M4 3v17h17M9 15v-4m5 4V6m5 9V9") +
+    "</div>" +
+    '<div class="options-home">' +
+    (focus ? "<h2>Daily Lap</h2>" + lap : "") +
+    (!p.history.length
+      ? button("guide", "How does it work?", "quiet") + dojo.welcome()
+      : button("report:0", "View last report")) +
+    button("page:1", "Explore free practice", "quiet") +
+    "</div></div>"
+  );
+}
 function home() {
   const l = p.active,
     result = complete();
@@ -256,8 +391,7 @@ function home() {
       hero("Pick up where you left off", date(l.packet.date)) +
       `<div class="panel">${progress(l)}<h2>${headings[position(l)]}</h2><p>Question ${position(l) + 1} of 5 · ${l.phase === "advice" ? "Your first choice is locked" : l.phase === "review" ? "Check the explanation" : "Ready when you are"}</p>${cta("resume", "Resume")}</div>`
     );
-  if (result)
-    return finish(result) + (!qa ? dojo.suggestion() + dojo.invite() : "");
+  if (result) return finish(result) + (!qa ? dojo.invite() : "");
   if (p.history.length >= RESULT_LIMIT)
     return (
       hero("Your saved laps are full", "Progress") +
@@ -265,17 +399,13 @@ function home() {
       button("page:1", "Explore free practice")
     );
 
+  if (!qa) return front();
   return (
-    hero(
-      p.history.length || qa
-        ? "Take five for yourself."
-        : "Think first with Pip.",
-      packet ? date(packet.date) : "Daily Lap",
-    ) +
+    hero("Take five for yourself.", packet ? date(packet.date) : "Daily Lap") +
     `<section class="panel welcome"><h2>Five questions. Your call.</h2><p>Think first. Pip offers a tip on two questions. It might be wrong.</p>
     <div class="pills">${["Numbers", "Reading", "Logic", "Rates"].map(tag).join("")}</div>
     ${packet ? cta("start", "Start my lap") : error ? `<p role="status">${safe(error)}</p>${button("retry", "Try again")}` : '<div class="skeleton" aria-label="Getting today’s lap"></div>'}
-    </section>${!qa ? (!p.history.length ? dojo.welcome() : "") + dojo.suggestion() : ""}${!qa && !p.history.length ? button("guide", "How does it work?") : ""}${button("page:1", "Explore free practice", "quiet")}${p.history.length ? button("report:0", "View last report") : ""}`
+    </section>${button("page:1", "Explore free practice", "quiet")}${p.history.length ? button("report:0", "View last report") : ""}`
   );
 }
 const position = (l: Lap) => l.lines.length - (l.phase === "review" ? 1 : 0);
@@ -343,16 +473,61 @@ function breakdown(l: Lap, suggestion = "") {
 function finish(l: Lap) {
   const n = next(l, p),
     i = p.history.indexOf(l);
+  const repair = !qa && hour.offer(l);
+  const follow = qa ? null : priority();
+  const task = repair
+    ? {
+        id: "hour:repair",
+        title: "Build an hour with Pip",
+        why: repair.corrected
+          ? "You corrected the rate. See why the time matters."
+          : "The cart travelled for 90 minutes. Find out how far it goes in 60.",
+      }
+    : follow
+      ? {
+          id: follow.id,
+          title: follow.label + " · " + follow.title,
+          why: follow.why,
+        }
+      : null;
+  const drillKey = n ? "drill:" + n.drill.id : "page:1",
+    drillTitle = n?.drill.title ?? "Choose free practice";
+  const choice =
+    '<section class="panel suggestion">' +
+    badge(
+      task
+        ? "Next step · Optional"
+        : n?.review
+          ? "Review"
+          : n?.drill.id === "S"
+            ? "Optional challenge"
+            : "Suggested practice",
+    ) +
+    "<p>" +
+    safe(
+      task?.why ??
+        (n
+          ? n.drill.skill + " · " + n.drill.level + " · Unscored"
+          : "Choose your own pace."),
+    ) +
+    "</p>" +
+    cta(task?.id ?? drillKey, task?.title ?? drillTitle) +
+    "</section>";
   return (
     hero("Lap complete", date(l.packet.date), "winner") +
     breakdown(
       l,
-      `<section class="panel suggestion">${badge(n?.review ? "Review" : n?.drill.id === "S" ? "Optional challenge" : "Suggested practice")}
-    ${n ? `<p>${n.drill.skill} · ${n.drill.level} · Unscored</p>` : "<p>Pick a skill to try at your own pace.</p>"}
-    ${cta(n ? "drill:" + n.drill.id : "page:1", n?.drill.title ?? "Choose free practice")}</section>`,
+      choice +
+        '<div class="pair">' +
+        button("report:" + i, "View report") +
+        button("finish", "Finish here") +
+        "</div>",
     ) +
-    `<div class="pair">${button("report:" + i, "View report")}${button("finish", "Finish here")}</div>
-    ${button("share", "Preview sharing", "quiet")}`
+    (task ? button(drillKey, drillTitle, "list") : "") +
+    (repair && drillKey !== "drill:P5"
+      ? button("drill:P5", "Shorter rate exercise", "list")
+      : "") +
+    button("share", "Preview sharing", "quiet")
   );
 }
 function report(l: Lap) {
@@ -405,7 +580,7 @@ function journey() {
   const overview =
     hero("My Journey", "Progress", "winner") +
     (!lab ? routeCard() : "") +
-    (!qa ? dojo.insights() : "") +
+    (!qa ? hour.summary() + dojo.insights() : "") +
     `<h2>Saved laps${p.history.length ? " · " + p.history.length : ""}</h2>${p.history.map((l, i) => (i === 5 ? "<details><summary>Earlier laps</summary>" : "") + button("report:" + i, date(l.packet.date) + " · " + facts(l).final + "/5", "list")).join("") || "<p>Complete your first lap to see a report.</p>"}${p.history.length > 5 ? "</details>" : ""}`;
   if (!lab) return overview + button("page:1", "Explore free practice");
   return (
@@ -804,7 +979,15 @@ function render(focus = true) {
   if (playing && !p.active) playing = false;
   board.innerHTML = playing
     ? question(p.active!)
-    : [home, practice, journey, library, dojo.view][page]();
+    : inHour()
+      ? hour.screen()
+      : [home, practice, journey, library, dojo.view][page]();
+  board.toggleAttribute("data-hour", inHour());
+  if (inHour()) hour.draw();
+  else if (!qa && page === 4 && !dojo.id())
+    board
+      .querySelector(".lesson-link")
+      ?.insertAdjacentHTML("afterend", hour.card());
   if (page === 3 && !qa) dojo.about();
   $("nav").hidden = playing;
   document
@@ -883,6 +1066,8 @@ window.onpopstate = (ev) => {
   const target = [0, 1, 2, 3, 4].includes(ev.state?.page) ? ev.state.page : 0;
   const lap = !!(ev.state?.lap && p.active);
   if (
+    !ev.state?.hour &&
+    !board.hasAttribute("data-hour") &&
     page === target &&
     playing === lap &&
     (page !== 4 || (ev.state?.lesson || "") === dojo.id())
@@ -1163,7 +1348,8 @@ async function action(key: string) {
   if (working) return;
   const [a, arg] = key.split(":"),
     i = Number(arg);
-  if (dojo.busy()) return;
+  if (dojo.busy() || hour.busy()) return;
+  if (!qa && a === "hour") return hour.run(arg, complete());
   if (!qa && ["profile", "clear", "confirm", "backup"].includes(a)) return;
   if (a === "learn" && allLessons)
     return lessonPlayer.go(arg, key.split(":")[2]);
@@ -1187,6 +1373,9 @@ async function action(key: string) {
     return;
   }
   if (a === "page") {
+    if (inHour() && i === 0) {
+      history.replaceState(null, "", location.pathname);
+    }
     if (history.state?.lesson) {
       if (i === 4) {
         history.back();
@@ -1328,6 +1517,7 @@ async function action(key: string) {
       hero("All done for today", "See you next time", "winner") +
       "<p>Your report is in Progress. You can stop here.</p>" +
       button("page:2", "Open Progress");
+    board.focus();
     window.scrollTo(0, 0);
     return;
   }
@@ -1464,6 +1654,10 @@ document.addEventListener("submit", (e) => {
   e.preventDefault();
   const f = e.target as HTMLFormElement;
   const values = [...f.querySelectorAll("input")].map((x) => x.value);
+  if (!qa && inHour() && f.id === "hour-answer") {
+    out("");
+    void hour.run("submit", undefined, f).catch(handle);
+  }
   if (f.id === "think") void dojo.submit(f).catch(handle);
   if (f.id === "pipTry" && allLessons)
     void lessonPlayer.submit(values).catch(handle);
@@ -1473,6 +1667,7 @@ document.addEventListener("submit", (e) => {
 });
 document.addEventListener("input", (e) => {
   const el = e.target;
+  if (el instanceof HTMLInputElement && el.id === "duration-range") hour.draw();
   if (!(el instanceof HTMLInputElement) || el.id !== "parts") return;
   const parts = el.valueAsNumber,
     factor = Number(el.dataset.factor);

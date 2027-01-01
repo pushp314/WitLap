@@ -1,0 +1,515 @@
+import {
+  advanceRatesSession,
+  checkRatesEligibility,
+  createRatesSession,
+  deriveRatesView,
+  SYNTHETIC_RATES_MAPPINGS,
+  type RatesAction,
+  type RatesView,
+  type RateGuess,
+} from "../../think/rates.ts";
+import { RatesStore } from "../../think/rates-device.ts";
+import type { Lap } from "../model.ts";
+
+type Host = {
+  button: (id: string, label: string, style?: string) => string;
+  safe: (s: unknown) => string;
+  enter: () => void;
+  leave: () => void;
+  active: () => boolean;
+  out: (s: string) => void;
+  render: () => void;
+};
+export function hourLesson(h: Host) {
+  const b = h.button,
+    esc = h.safe;
+  let store = new RatesStore(),
+    owner = "",
+    blocked = false,
+    saving = false;
+  const view = () => store.session && deriveRatesView(store.session);
+  async function load(db: IDBDatabase | undefined, id: string) {
+    const current = (store = new RatesStore());
+    owner = id;
+    blocked = false;
+    try {
+      await current.open(db, id);
+    } catch {
+      if (current === store) blocked = true;
+    }
+  }
+  const warning = () =>
+    blocked
+      ? '<p role="alert">Couldn’t save or verify this lesson. Your saved copy is unchanged. Reload to check it.</p>' +
+        b("reload", "Reload saved copy")
+      : store.local
+        ? '<p role="status">This lesson lasts only in this tab.</p>'
+        : "";
+  const status = () => {
+    const v = view();
+    return blocked
+      ? "unavailable"
+      : !v
+        ? "new"
+        : v.stage !== "summary"
+          ? "resume"
+          : v.canStartReview
+            ? "due"
+            : "done";
+  };
+  function evidence(v: RatesView) {
+    const e = v.evidence!;
+    const a = e.application,
+      r = e.recall;
+    const support = [
+      a.assisted ? "with help" : "",
+      a.declaredGuess ? "marked as a guess" : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    const first = a.independentEligible
+      ? a.independentSuccess
+        ? "Correct on your own"
+        : "Missed on your own"
+      : (a.firstCorrect ? "Correct" : "Missed") + ", " + support;
+    return (
+      '<dl class="hour-proof"><div><dt>Cart</dt><dd>Guided practice</dd></div><div><dt>Water tank</dt><dd>' +
+      first +
+      (a.retried
+        ? a.retryCorrected
+          ? " · corrected on retry"
+          : " · retried"
+        : "") +
+      "</dd></div><div><dt>Later checks</dt><dd>" +
+      (r.totalAttempts
+        ? (r.independentAttempts
+            ? r.independentSuccesses +
+              " of " +
+              r.independentAttempts +
+              " correct on your own"
+            : "No unaided answers") +
+          " · " +
+          (r.totalAttempts - r.independentAttempts) +
+          " with help or guessed"
+        : "None yet") +
+      "</dd></div></dl>" +
+      "<p>" +
+      (v.freshReviewsRemaining
+        ? v.canStartReview
+          ? "A new problem is ready."
+          : "Next check · " + esc(v.due?.dueDateIst) + " (India time)"
+        : "You’ve tried every check in this preview.") +
+      "</p>"
+    );
+  }
+  function card() {
+    const s = status();
+    if (s === "unavailable") return warning();
+    return b(
+      "hour:open",
+      s === "new"
+        ? "Scale to one hour · Try with Pip"
+        : s === "resume"
+          ? "Resume · Scale to one hour"
+          : s === "due"
+            ? "Review · Scale to one hour"
+            : "Scale to one hour · See results",
+      "list",
+    );
+  }
+  function offer(l: Lap) {
+    if (status() !== "new" || !l.packet.synthetic) return null;
+    const result = checkRatesEligibility({
+      lap: l,
+      lapOwner: owner,
+      currentOwner: owner,
+      allowSynthetic: true,
+      mappings: SYNTHETIC_RATES_MAPPINGS,
+    });
+    return result.eligible ? result.source : null;
+  }
+  // The supplied visual represents the starting duration. Extend the time axis
+  // to an hour for shorter durations, without revealing hidden quantities.
+  function diagram(v: RatesView) {
+    const x = v.visual!,
+      p = v.problem!,
+      n = Math.max(x.hourBlocks, x.totalBlocks),
+      value = x.blocks[0].value;
+    const initial = v.solution ? x.hourBlocks : x.totalBlocks;
+    const parts = Array.from(
+      { length: n },
+      (_, i) =>
+        '<span class="' +
+        (i < initial ? "lit " : "") +
+        (i >= x.totalBlocks ? "extension" : "") +
+        '">' +
+        (value ?? "?") +
+        "</span>",
+    ).join("");
+    return (
+      '<div class="time-board"><div class="spread"><b>Time blocks</b><strong>' +
+      x.blockMinutes +
+      ' min each</strong></div><div class="time-parts" aria-hidden="true">' +
+      parts +
+      "</div>" +
+      '<output id="duration" for="duration-range" aria-live="polite"></output>' +
+      '<label for="duration-range">Move to one hour</label><input type="range" id="duration-range" min="1" max="' +
+      n +
+      '" value="' +
+      initial +
+      '" step="1" aria-describedby="time-note">' +
+      '<div class="spread"><span>' +
+      x.blockMinutes +
+      " min</span><span>" +
+      n * x.blockMinutes +
+      " min</span></div>" +
+      '<small id="time-note">' +
+      p.quantity +
+      " " +
+      esc(p.quantityUnit) +
+      " across " +
+      x.totalBlocks +
+      " equal blocks." +
+      (x.hourBlocks > x.totalBlocks
+        ? " Extend the pattern to fill an hour."
+        : "") +
+      " Use the slider or arrow keys.</small></div>"
+    );
+  }
+  function draw() {
+    const el = document.querySelector<HTMLInputElement>("#duration-range"),
+      v = view();
+    if (!el || !v?.visual || !v.problem) return;
+    const n = el.valueAsNumber,
+      minutes = n * v.visual.blockMinutes,
+      q = v.visual.blocks[0].value;
+    document
+      .querySelectorAll(".time-parts span")
+      .forEach((s, i) => s.classList.toggle("lit", i < n));
+    const label =
+      n +
+      " block" +
+      (n === 1 ? "" : "s") +
+      " · " +
+      minutes +
+      " min" +
+      (q === null ? "" : " · " + n * q + " " + v.problem.quantityUnit) +
+      (minutes === 60 ? " · 1 hour" : "");
+    document.querySelector("#duration")!.textContent = label;
+    el.setAttribute("aria-valuetext", label);
+  }
+  function screen() {
+    const v = view();
+    if (!v || blocked)
+      return "<h1>Scale to one hour</h1>" + warning() + b("hour:exit", "Back");
+    const p = v.problem,
+      a = v.firstAttempt,
+      isCoach = p?.role === "coach",
+      solved = v.solution;
+    const tag =
+      v.stage === "guess"
+        ? "01 · Predict"
+        : isCoach
+          ? "02 · Build an hour"
+          : p?.role === "application"
+            ? "03 · Try it alone"
+            : p
+              ? "Recall · New problem"
+              : "Your evidence";
+    const top =
+      '<div class="spread"><div class="tag">' +
+      tag +
+      "</div>" +
+      b("hour:exit", p ? "Pause" : "Close", "quiet") +
+      "</div>" +
+      warning();
+    if (!p)
+      return (
+        top +
+        '<h1>Scale to one hour</h1><section class="panel">' +
+        evidence(v) +
+        "<small>Only first tries without hints, reveals or guesses count as independent. Results stay on this device.</small>" +
+        (v.canStartReview ? b("hour:review", "Try a new problem", "cta") : "") +
+        b("hour:exit", "Finish here") +
+        "</section>"
+      );
+    const pip = (words: string) =>
+      '<div class="tutor"><img src="/reader.webp" width="62" height="62" alt="Pip"><p>' +
+      words +
+      "</p></div>";
+    if (v.guessOptions)
+      return (
+        top +
+        '<h1>What changes in an hour?</h1><section class="panel hour-guess"><div class="trip"><b>60 km</b><span>in</span><b>90 min</b></div>' +
+        pip(
+          "The cart keeps the same pace. In just 60 minutes, how far will it go compared with 60 km?",
+        ) +
+        '<div class="options">' +
+        v.guessOptions
+          .map((o, i) =>
+            b(
+              "hour:" + o.id,
+              [
+                "Less than 60 km",
+                "Exactly 60 km",
+                "More than 60 km",
+                "I’m unsure",
+              ][i],
+            ),
+          )
+          .join("") +
+        "</div><small>Make a prediction. This part is unscored.</small></section>"
+      );
+    const missed = a && !a.correct && !v.retry;
+    const title = a
+      ? a.correct
+        ? "That works."
+        : v.retry?.correct
+          ? "You corrected it."
+          : v.retry
+            ? "Let’s work it through."
+            : "Check the time."
+      : isCoach
+        ? "Build one hour."
+        : p.role === "application"
+          ? "A change of scene."
+          : "Try from memory.";
+    const idea =
+      isCoach && !a
+        ? pip(
+            (v.declaredGuess === "smaller"
+              ? "You predicted less. "
+              : v.declaredGuess === "unsure"
+                ? "Let’s compare. "
+                : "Check your prediction. ") +
+              "An hour is shorter than the trip. How many equal blocks fit?",
+          )
+        : "";
+    const support = v.hints.length ? pip(esc(v.hints.at(-1))) : "";
+    const work =
+      solved && v.visual
+        ? '<div class="method"><strong>' +
+          esc(solved.rateText) +
+          "</strong><p>" +
+          p.quantity +
+          " ÷ " +
+          v.visual.totalBlocks +
+          " = " +
+          v.visual.blocks[0].value +
+          " " +
+          esc(p.quantityUnit) +
+          " per block. One hour takes " +
+          v.visual.hourBlocks +
+          " blocks.</p><b>" +
+          esc(solved.blockSumText) +
+          "</b><details><summary>Another way</summary>Divide by the time in hours.<p>" +
+          esc(solved.alternativeText) +
+          "</p></details></div>"
+        : "";
+    const feedback = a
+      ? '<p class="attempt">First answer · ' +
+        esc(a.submitted) +
+        " " +
+        esc(p.rateUnit) +
+        (a.correct ? " · correct" : " · missed") +
+        (a.assisted ? " · with help" : "") +
+        (a.declaredGuess ? " · guess" : "") +
+        (v.retry
+          ? "<br>Retry · " +
+            esc(v.retry.submitted) +
+            (v.retry.correct ? " · correct" : " · missed") +
+            (v.retry.afterSolution ? " after solution" : "")
+          : "") +
+        "</p>"
+      : "";
+    const check =
+      missed && !solved
+        ? pip(
+            p.minutes > 60
+              ? "An hour is shorter. Should the amount get smaller or larger?"
+              : p.minutes < 60
+                ? "An hour is longer. Which way should the amount change?"
+                : "How many minutes are in one hour?",
+          )
+        : "";
+    const reflect =
+      missed && !solved
+        ? '<details class="reflect"><summary>What did you try?</summary><details><summary>I used minutes as hours</summary><p>Divide minutes by 60 first. For example, 30 minutes is half an hour, so an hour covers twice as much.</p></details><details><summary>I scaled the wrong way</summary><p>Imagine the first minute. Each extra minute adds the same amount. Compare the original time with 60 before choosing an operation.</p></details><details><summary>Something else</summary><p>Write the units beside your numbers. What quantity would one equal block represent?</p></details></details>'
+        : "";
+    const notebook = isCoach
+      ? '<details class="paper"><summary>Work it out on paper</summary><p>Draw six equal boxes. Share 60 km across them. Circle the boxes for one hour. What stays the same in each box?</p><small>Keep your notes on paper. Only submit the total.</small></details>'
+      : "";
+    const form =
+      !a || missed
+        ? '<form id="hour-answer"><label for="hour-value">' +
+          (missed ? "Try again" : "Your answer") +
+          " · " +
+          esc(p.rateUnit) +
+          '</label><input id="hour-value" name="value" required inputmode="numeric" pattern="[0-9]{1,6}" maxlength="6" autocomplete="off" placeholder="Whole number">' +
+          (!a
+            ? '<label class="guess"><input type="checkbox" name="guess"> I’m guessing</label>'
+            : "") +
+          '<button class="cta">' +
+          (missed ? "Check retry" : "Check answer") +
+          "</button></form>"
+        : "";
+    const tools =
+      (!a && v.helpLevel < 2 && !solved
+        ? b("hour:hint", v.helpLevel ? "Another hint" : "Ask Pip for a hint")
+        : "") +
+      (!solved ? b("hour:reveal", "Show worked answer", "quiet") : "");
+    return (
+      top +
+      "<h1>" +
+      title +
+      '</h1><div class="hour-layout"><section class="task"><p>' +
+      esc(
+        p.context.replace(/^Synthetic example: (.)/, (_, x) => x.toUpperCase()),
+      ) +
+      "</p><h2>" +
+      esc(p.prompt) +
+      "</h2>" +
+      feedback +
+      idea +
+      support +
+      check +
+      reflect +
+      (v.visual ? diagram(v) : "") +
+      work +
+      notebook +
+      '</section><section class="response">' +
+      form +
+      tools +
+      (!a && !isCoach
+        ? "<small>" +
+          (v.helpLevel || v.revealed
+            ? "This try counts as guided practice."
+            : "Try mentally or on paper. Hints, reveals and guesses count as practice only.") +
+          "</small>"
+        : "") +
+      (a
+        ? b(
+            "hour:next",
+            isCoach ? "Try a different problem" : "See my results",
+            missed ? "quiet" : "cta",
+          )
+        : "") +
+      "</section></div>"
+    );
+  }
+  async function run(op: string, lap?: Lap, form?: HTMLFormElement) {
+    if (saving) return;
+    if (op === "exit") {
+      h.leave();
+      return;
+    }
+    if (blocked) {
+      if (op === "open") h.enter();
+      return;
+    }
+    if (op === "export") {
+      const result = view()?.evidence;
+      if (!result) return;
+      const file = document.createElement("a");
+      file.download = "witlap-one-hour-results.json";
+      file.href = URL.createObjectURL(
+        new Blob([JSON.stringify(result, null, 2)], {
+          type: "application/json",
+        }),
+      );
+      file.click();
+      setTimeout(() => URL.revokeObjectURL(file.href), 10000);
+      return;
+    }
+    const opening = op === "open" || op === "repair",
+      current = store.session;
+    if (!opening && (!h.active() || !current)) return;
+    const source = op === "repair" && lap ? offer(lap) : null;
+    if (op === "repair" && !source) return;
+    const atMs = Date.now();
+    if (opening && current && !current.paused && status() !== "due") {
+      h.enter();
+      return;
+    }
+    const action = (): RatesAction => {
+      const base = { atMs, expectedSeq: current!.seq };
+      if (opening || op === "review")
+        return { ...base, type: current!.paused ? "resume" : "start_review" };
+      if (form) {
+        const data = new FormData(form),
+          value = String(data.get("value"));
+        return current!.stage.endsWith("_feedback")
+          ? { ...base, type: "retry", value }
+          : { ...base, type: "submit_answer", value, guess: data.has("guess") };
+      }
+      if (op === "hint" || op === "reveal") return { ...base, type: op };
+      if (op === "next") return { ...base, type: "continue" };
+      return { ...base, type: "declare_guess", value: op as RateGuess };
+    };
+    const result = current
+      ? advanceRatesSession(current, action())
+      : createRatesSession({
+          owner,
+          atMs,
+          source: source ?? "standalone",
+          allowSynthetic: true,
+        });
+    if (!result.ok) {
+      h.out(result.message);
+      return;
+    }
+    const slot = store,
+      launchPage = history.state?.page;
+    const previous = document.querySelector("#hour-answer");
+    const slider =
+      document.querySelector<HTMLInputElement>("#duration-range")?.value;
+    const draft = previous ? new FormData(previous as HTMLFormElement) : null;
+    saving = true;
+    try {
+      await slot.save(result.session);
+    } catch {
+      if (slot === store) blocked = true;
+    } finally {
+      saving = false;
+    }
+    if (slot !== store || (opening && launchPage !== history.state?.page))
+      return;
+    if (opening) {
+      h.enter();
+      return;
+    }
+    if (!h.active()) return;
+    h.render();
+    if ((op === "hint" || op === "reveal") && draft) {
+      const field = document.querySelector<HTMLInputElement>("#hour-value");
+      if (field) field.value = String(draft.get("value") ?? "");
+      const guess = document.querySelector<HTMLInputElement>(".guess input");
+      if (guess) guess.checked = draft.has("guess");
+      const range = document.querySelector<HTMLInputElement>("#duration-range");
+      if (op === "hint" && range && slider) {
+        range.value = slider;
+        draw();
+      }
+    }
+  }
+  return {
+    load,
+    screen,
+    run,
+    card,
+    status,
+    draw,
+    offer,
+    busy: () => saving,
+    summary: () => {
+      const v = view();
+      return !blocked && v?.evidence
+        ? '<section class="panel"><h2>Scale to one hour</h2>' +
+            evidence(v) +
+            card() +
+            b("hour:export", "Download one-hour results", "quiet") +
+            "</section>"
+        : card();
+    },
+  };
+}

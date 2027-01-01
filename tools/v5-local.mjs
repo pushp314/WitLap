@@ -7,7 +7,9 @@ import { workshop, dayPacket } from "./content/week.mjs";
 import worker from "../.wrangler/v5/stage.mjs";
 import { ist } from "../src/v5/model.ts";
 
-const packet = dayPacket(workshop(ist()));
+const packet = dayPacket(
+  workshop(process.argv.includes("--hour-fixture") ? "2026-12-31" : ist()),
+);
 globalThis.fetch = async (url, opts) => {
   if (
     !String(url).endsWith("/rpc/witlap_v5_today") ||

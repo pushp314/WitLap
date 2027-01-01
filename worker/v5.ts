@@ -34,7 +34,16 @@ function reply(
 let decoded: Record<string, [string, string]> | undefined;
 async function unwrap() {
   if (!decoded) {
-    const bytes = Uint8Array.from(atob(shell), (c) => c.charCodeAt(0));
+    // Decode the build's padded Z85 string once per isolate.
+    const { alphabet, packed, size } = shell;
+    const data = new DataView(new ArrayBuffer((packed.length / 5) * 4));
+    for (let i = 0; i < packed.length; i += 5) {
+      let value = 0;
+      for (let j = 0; j < 5; j++)
+        value = value * 85 + alphabet.indexOf(packed[i + j]);
+      data.setUint32((i / 5) * 4, value);
+    }
+    const bytes = new Uint8Array(data.buffer, 0, size);
     const stream = new Blob([bytes])
       .stream()
       .pipeThrough(new DecompressionStream("gzip"));
