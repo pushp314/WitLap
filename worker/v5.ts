@@ -34,20 +34,48 @@ function reply(
 let decoded: Record<string, [string, string]> | undefined;
 async function unwrap() {
   if (!decoded) {
-    // Decode the build's padded Z85 string once per isolate.
-    const { alphabet, packed, size } = shell;
-    const data = new DataView(new ArrayBuffer((packed.length / 5) * 4));
-    for (let i = 0; i < packed.length; i += 5) {
-      let value = 0;
-      for (let j = 0; j < 5; j++)
-        value = value * 85 + alphabet.indexOf(packed[i + j]);
-      data.setUint32((i / 5) * 4, value);
+    // Decode Base91 + deflate-raw + length-prefixed UTF-8 shell once per isolate.
+    const { alphabet, packed } = shell;
+    const raw: number[] = [];
+    let b = 0,
+      n = 0,
+      v = -1;
+    for (let i = 0; i < packed.length; i++) {
+      const c = alphabet.indexOf(packed[i]);
+      if (v < 0) v = c;
+      else {
+        v += c * 91;
+        b |= v << n;
+        n += (v & 8191) > 88 ? 13 : 14;
+        do {
+          raw.push(b & 255);
+          b >>= 8;
+          n -= 8;
+        } while (n > 7);
+        v = -1;
+      }
     }
-    const bytes = new Uint8Array(data.buffer, 0, size);
-    const stream = new Blob([bytes])
+    if (v + 1) raw.push((b | (v << n)) & 255);
+    const stream = new Blob([new Uint8Array(raw)])
       .stream()
-      .pipeThrough(new DecompressionStream("gzip"));
-    decoded = await new Response(stream).json();
+      .pipeThrough(new DecompressionStream("deflate-raw"));
+    const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const dec = new TextDecoder();
+    const readStr = (pos: [number]) => {
+      const len = view.getUint32(pos[0]);
+      pos[0] += 4;
+      const out = dec.decode(buf.subarray(pos[0], pos[0] + len));
+      pos[0] += len;
+      return out;
+    };
+    const pos: [number] = [0];
+    const map: Record<string, [string, string]> = {};
+    while (pos[0] < buf.byteLength) {
+      const key = readStr(pos);
+      map[key] = [readStr(pos), readStr(pos)];
+    }
+    decoded = map;
   }
   return decoded!;
 }

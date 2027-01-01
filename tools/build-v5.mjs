@@ -1,12 +1,84 @@
 import { execFileSync } from "node:child_process";
-import { gzipSync } from "node:zlib";
+import { deflateRawSync } from "node:zlib";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { build, transform } from "esbuild";
+
 const dir = ".wrangler/v5";
 fs.mkdirSync(dir, { recursive: true });
 const source = (name) => fs.readFileSync("src/v5/" + name, "utf8");
-const bundle = async (path, platform = "browser") =>
+
+// Guarded trim of unused @supabase/auth-js sub-modules (server admin APIs except
+// signOut(), WebAuthn passkeys, and Ethereum SIWE). Fails closed on version drift.
+const authJsPkg = JSON.parse(
+  fs.readFileSync("node_modules/@supabase/auth-js/package.json", "utf8"),
+);
+if (authJsPkg.version !== "2.121.0") {
+  throw Error(
+    `Re-audit build-v5 auth-js trim plugin for version ${authJsPkg.version} (pinned to 2.121.0)`,
+  );
+}
+const authTrimPlugin = {
+  name: "witlap-auth-trim",
+  setup(b) {
+    b.onLoad(
+      { filter: /@supabase\/auth-js\/dist\/module\/GoTrueAdminApi\.js$/ },
+      () => ({
+        contents: `
+import { _request } from './lib/fetch';
+import { resolveFetch } from './lib/helpers';
+import { SIGN_OUT_SCOPES } from './lib/types';
+import { isAuthError } from './lib/errors';
+export default class GoTrueAdminApi {
+  constructor({ url = '', headers = {}, fetch, experimental }) {
+    this.url = url;
+    this.headers = headers;
+    this.fetch = resolveFetch(fetch);
+    this.experimental = experimental ?? {};
+  }
+  async signOut(jwt, scope = SIGN_OUT_SCOPES[0]) {
+    if (SIGN_OUT_SCOPES.indexOf(scope) < 0)
+      throw new Error('@supabase/auth-js: invalid signOut scope');
+    try {
+      await _request(this.fetch, 'POST', \`\${this.url}/logout?scope=\${scope}\`, {
+        headers: this.headers, jwt, noResolveJson: true,
+      });
+      return { data: null, error: null };
+    } catch (error) {
+      if (isAuthError(error)) return { data: null, error };
+      throw error;
+    }
+  }
+}`,
+        loader: "js",
+      }),
+    );
+    b.onLoad(
+      { filter: /@supabase\/auth-js\/dist\/module\/lib\/webauthn\.js$/ },
+      () => ({
+        contents: `
+const off = () => { throw new Error('WebAuthn unavailable in this build'); };
+export class WebAuthnApi {}
+export const createCredential = off, deserializeCredentialCreationOptions = off,
+  deserializeCredentialRequestOptions = off, getCredential = off,
+  serializeCredentialCreationResponse = off, serializeCredentialRequestResponse = off,
+  browserSupportsWebAuthn = () => false, webAuthnAbortService = { cancel() {} };`,
+        loader: "js",
+      }),
+    );
+    b.onLoad(
+      { filter: /@supabase\/auth-js\/dist\/module\/lib\/web3\/ethereum\.js$/ },
+      () => ({
+        contents: `
+const off = () => { throw new Error('Web3 auth unavailable in this build'); };
+export const createSiweMessage = off, fromHex = off, getAddress = off, toHex = off;`,
+        loader: "js",
+      }),
+    );
+  },
+};
+
+const bundle = async (path, platform = "browser", plugins = []) =>
   (
     await build({
       entryPoints: [path],
@@ -14,13 +86,20 @@ const bundle = async (path, platform = "browser") =>
       format: "esm",
       platform,
       minify: true,
+      legalComments: "none",
       write: false,
       target: "es2022",
+      plugins,
     })
   ).outputFiles[0].text;
+
 const lessonCSS = "src/think/lesson.css";
+const html = source("index.html")
+  .replace(/\s+/g, " ")
+  .replace(/> </g, "><")
+  .trim();
 const shell = {
-  "/v5/": ["text/html; charset=utf-8", source("index.html")],
+  "/v5/": ["text/html; charset=utf-8", html],
   "/v5/entry.js": [
     "text/javascript; charset=utf-8",
     await bundle("src/v5/entry.ts"),
@@ -54,9 +133,9 @@ const shell = {
 };
 shell["/v5/connect.js"] = [
   "text/javascript; charset=utf-8",
-  await bundle("src/rc/connect.ts"),
+  await bundle("src/rc/connect.ts", "browser", [authTrimPlugin]),
 ];
-// Minify before fingerprinting so a cache identity always names the served bytes.
+// Minify CSS before fingerprinting so cache identity always names the served bytes.
 shell["/v5/style.css"][1] = (
   await transform(shell["/v5/style.css"][1], {
     loader: "css",
@@ -70,8 +149,15 @@ const stamp = createHash("sha256")
   .slice(0, 16);
 shell["/v5/sw.js"] = [
   "text/javascript; charset=utf-8",
-  source("sw.js").replace("__REV__", stamp),
+  (
+    await transform(source("sw.js").replace("__REV__", stamp), {
+      loader: "js",
+      minify: true,
+      target: "es2022",
+    })
+  ).code,
 ];
+
 const lesson = process.argv.includes("--with-private-pip")
   ? JSON.parse(fs.readFileSync(dir + "/series.json", "utf8"))
   : process.argv.includes("--with-private-r1")
@@ -102,28 +188,52 @@ const buildInfo = {
     (dirty ? "-local" : "") +
     (Object.keys(lesson).length ? "-media" : ""),
 };
-// Z85 packs four gzip bytes into five printable characters. Pad the
-// last group only and keep the original length for the Worker decoder.
-const alphabet =
-  "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
-const compressed = gzipSync(JSON.stringify(shell), { level: 9 });
-const aligned = Buffer.alloc(Math.ceil(compressed.length / 4) * 4);
-compressed.copy(aligned);
-let packed = "";
-for (let i = 0; i < aligned.length; i += 4) {
-  let value = aligned.readUInt32BE(i),
-    group = "";
-  for (let digit = 0; digit < 5; digit++) {
-    group = alphabet[value % 85] + group;
-    value = Math.floor(value / 85);
+
+// Length-prefixed UTF-8 frame avoids JSON escaping overhead on bundled JS/CSS/HTML.
+const enc = new TextEncoder();
+const parts = [];
+for (const [key, [type, body]] of Object.entries(shell)) {
+  for (const s of [key, type, body]) {
+    const b = enc.encode(s);
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(b.length);
+    parts.push(len, b);
   }
-  packed += group;
 }
+const compressed = deflateRawSync(Buffer.concat(parts), { level: 9 });
+
+// Base91 packs 13–14 bits per 2 printable ASCII characters (~1.23x vs Z85's 1.25x).
+const alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,-./:;<=>?@[]^_`{|}~";
+let b = 0,
+  n = 0,
+  packed = "";
+for (const byte of compressed) {
+  b |= byte << n;
+  n += 8;
+  if (n > 13) {
+    let v = b & 8191;
+    if (v > 88) {
+      b >>= 13;
+      n -= 13;
+    } else {
+      v = b & 16383;
+      b >>= 14;
+      n -= 14;
+    }
+    packed += alphabet[v % 91] + alphabet[Math.floor(v / 91)];
+  }
+}
+if (n) {
+  packed += alphabet[b % 91];
+  if (n > 7 || b > 90) packed += alphabet[Math.floor(b / 91)];
+}
+
 fs.writeFileSync(dir + "/version.json", JSON.stringify(buildInfo) + "\n");
 fs.writeFileSync(
   dir + "/files.js",
   "export const shell=" +
-    JSON.stringify({ alphabet, packed, size: compressed.length }) +
+    JSON.stringify({ alphabet, packed }) +
     ",lesson=" +
     JSON.stringify(lesson) +
     ",buildInfo=" +
