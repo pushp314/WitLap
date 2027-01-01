@@ -18,8 +18,16 @@ export const RATES_MAX_QUANTITY = 100000;
 export const RATES_MAX_MINUTES = 360;
 export const RATES_MAX_BLOCKS = 12;
 export const RATES_MAX_ACTION_IDS = 64;
+export const RATES_MAX_EXPOSURE_ITEMS = 256;
 const MS_PER_HOUR = 3600000;
 const MAX_SAFE_MS = 8640000000000000;
+
+export type RatesExposureStatus = "fresh" | "repeat" | "unknown";
+export type RatesExposureContext = {
+  status: "known" | "unknown";
+  priorItemIds: string[];
+};
+export type RatesBlockRole = "observed" | "projected" | "excess";
 
 export type RateDirection = "scale_down" | "equal" | "scale_up";
 export type RateGuess = "smaller" | "equal" | "larger" | "unsure";
@@ -125,6 +133,7 @@ export type RatesAttemptRecord = {
   revealedBeforeAnswer: boolean;
   declaredGuess: boolean;
   repeatItem: boolean;
+  exposureStatus: RatesExposureStatus;
   independentEligible: boolean;
   independentSuccess: boolean;
 };
@@ -151,6 +160,8 @@ export type RatesSession = {
   schema: typeof RATES_SCHEMA;
   version: typeof RATES_SESSION_VERSION;
   lessonId: typeof RATES_LESSON_ID;
+  sessionId: string;
+  exposure: RatesExposureContext;
   seq: number;
   stage: RatesStage;
   paused: boolean;
@@ -257,11 +268,14 @@ export type CreateRatesSessionInput = {
   atMs: number;
   source?: "standalone" | Extract<RatesSource, { kind: "lap" }>;
   allowSynthetic?: boolean;
+  sessionId?: string;
+  priorExposure?: { status: "known"; itemIds: readonly string[] } | { status: "unknown" };
 };
 
 export type RatesVisualBlock = {
   index: number;
   label: string;
+  role: RatesBlockRole;
   minutesStart: number;
   minutesEnd: number;
   minutes: number;
@@ -275,6 +289,10 @@ export type RatesVisualBlock = {
 export type RatesVisual = {
   totalBlocks: number;
   hourBlocks: number;
+  displayBlocks: number;
+  observedBlocks: number;
+  projectedBlocks: number;
+  excessBlocks: number;
   blockMinutes: number;
   scaleLabel: string;
   keyboardNote: string;
@@ -320,6 +338,8 @@ export type RatesView = {
     quantityUnit: string;
     minutes: number;
     rateUnit: string;
+    inputUnit: string;
+    answerKind: "rate" | "amount";
     context: string;
     prompt: string;
   } | null;
@@ -362,6 +382,7 @@ export type RatesEvidence = {
   application: {
     attempted: boolean;
     firstCorrect: boolean | null;
+    exposureStatus: RatesExposureStatus;
     independentEligible: boolean;
     independentSuccess: boolean;
     assisted: boolean;
@@ -379,6 +400,7 @@ export type RatesEvidence = {
     revealedBeforeAnswerAttempts: number;
     declaredGuessAttempts: number;
     repeatAttempts: number;
+    unknownExposureAttempts: number;
     retriedCount: number;
     retryCorrectedCount: number;
     streak: number;
@@ -551,10 +573,13 @@ export const SYNTHETIC_RATES_MAPPINGS: readonly RatesItemMapping[] = Object.free
 
 const OWNER_RE = /^(?:guest|account:[A-Za-z0-9_-]{1,128}|[A-Za-z0-9][A-Za-z0-9_-]{0,63})$/;
 const ACTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const ITEM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const HEX64_RE = /^[a-f0-9]{64}$/;
 const DATE_RE = /^\d{4}-\d\d-\d\d$/;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const VALID_GUESSES: readonly RateGuess[] = ["smaller", "equal", "larger", "unsure"];
+const VALID_EXPOSURE_STATUSES: readonly RatesExposureStatus[] = ["fresh", "repeat", "unknown"];
 const VALID_STAGES: readonly RatesStage[] = [
   "guess",
   "coach",
@@ -573,14 +598,19 @@ const VALID_NON_CORRECT_OUTCOMES = new Set<
   "unresolved_incorrect",
 ]);
 
-const SESSION_KEYS =
+const SESSION_KEYS_LEGACY =
   "application coach completedAtMs completedDay declaredGuess dueDay lastAtMs lastDay lessonId paused resumeStage reviews schema seenActionIds seq source stage startedAtMs startedDay streak version";
+const SESSION_KEYS =
+  "application coach completedAtMs completedDay declaredGuess dueDay exposure lastAtMs lastDay lessonId paused resumeStage reviews schema seenActionIds seq sessionId source stage startedAtMs startedDay streak version";
+const EXPOSURE_KEYS = "priorItemIds status";
 const STANDALONE_SOURCE_KEYS = "kind owner synthetic";
 const LAP_SOURCE_KEYS =
   "corrected date final first help itemId itemVersion key kind mappingId method outcome owner release reread reusesCoachItem slot synthetic";
 const SLOT_KEYS = "firstAttempt hintsUsed itemId openedAtMs openedDay retry revealed";
-const ATTEMPT_KEYS =
+const ATTEMPT_KEYS_LEGACY =
   "assisted atMs correct day declaredGuess hintsUsed independentEligible independentSuccess itemId itemVersion repeatItem revealedBeforeAnswer submitted";
+const ATTEMPT_KEYS =
+  "assisted atMs correct day declaredGuess exposureStatus hintsUsed independentEligible independentSuccess itemId itemVersion repeatItem revealedBeforeAnswer submitted";
 const RETRY_KEYS = "afterSolution atMs correct day submitted";
 
 const DEFAULT_ALTERNATIVES = Object.freeze({
@@ -996,9 +1026,85 @@ function validateSource(raw: unknown): RatesSource | null {
   return null;
 }
 
+function generateSessionId(atMs: number): string {
+  const rand = globalThis.crypto?.randomUUID?.();
+  if (typeof rand === "string" && SESSION_ID_RE.test(rand)) return rand;
+  return `rates-${atMs.toString(36)}-${Math.random().toString(36).slice(2, 10).padEnd(8, "0")}`;
+}
+
+function normalizePriorItems(items: readonly string[]): string[] | null {
+  if (!Array.isArray(items) || items.length > RATES_MAX_EXPOSURE_ITEMS) return null;
+  const set = new Set<string>();
+  for (const id of items) {
+    if (typeof id !== "string" || !ITEM_ID_RE.test(id)) return null;
+    set.add(id);
+  }
+  return [...set].sort();
+}
+
+function validateExposureContext(raw: unknown): RatesExposureContext | null {
+  if (!hasExactKeys(raw, EXPOSURE_KEYS)) return null;
+  if (raw.status !== "known" && raw.status !== "unknown") return null;
+  const priorItemIds = normalizePriorItems(raw.priorItemIds as string[]);
+  if (!priorItemIds) return null;
+  return { status: raw.status, priorItemIds };
+}
+
+export function collectExposedItemIds(session: RatesSession): string[] {
+  const set = new Set<string>(session.exposure?.priorItemIds ?? []);
+  const slots = [session.coach, session.application, ...session.reviews];
+  for (const slot of slots) {
+    if (slot.openedAtMs !== null || slot.hintsUsed > 0 || slot.revealed || slot.firstAttempt !== null) {
+      set.add(slot.itemId);
+    }
+  }
+  if (session.source.kind === "lap" && session.source.reusesCoachItem) {
+    set.add(SYNTHETIC_COACH_PROBLEM.id);
+  }
+  return [...set].sort();
+}
+
+function resolveExposureStatus(
+  role: RateProblem["role"],
+  itemId: string,
+  source: RatesSource,
+  exposure: RatesExposureContext,
+): RatesExposureStatus {
+  if (role === "coach" && source.kind === "lap" && source.reusesCoachItem) return "repeat";
+  if (exposure.status === "unknown") return "unknown";
+  if (exposure.priorItemIds.includes(itemId)) return "repeat";
+  return "fresh";
+}
+
+function inputMeta(p: RateProblem): { inputUnit: string; answerKind: "rate" | "amount" } {
+  if (p.role === "coach") return { inputUnit: p.rateUnit, answerKind: "rate" };
+  return { inputUnit: p.quantityUnit, answerKind: "amount" };
+}
+
 export function createRatesSession(input: CreateRatesSessionInput): RatesActionResult {
   if (!isSafeOwner(input.owner)) return fail("invalid_owner", "Invalid profile owner.");
   if (!isSafeMs(input.atMs)) return fail("invalid_time", "Invalid timestamp.");
+  let sessionId: string;
+  if (input.sessionId !== undefined) {
+    if (typeof input.sessionId !== "string" || !SESSION_ID_RE.test(input.sessionId)) {
+      return fail("invalid_session", "Invalid session identifier.");
+    }
+    sessionId = input.sessionId;
+  } else {
+    sessionId = generateSessionId(input.atMs);
+  }
+  let exposure: RatesExposureContext = { status: "known", priorItemIds: [] };
+  if (input.priorExposure !== undefined) {
+    if (input.priorExposure.status === "unknown") {
+      exposure = { status: "unknown", priorItemIds: [] };
+    } else if (input.priorExposure.status === "known") {
+      const priorItemIds = normalizePriorItems(input.priorExposure.itemIds);
+      if (!priorItemIds) return fail("invalid_session", "Invalid prior exposure history.");
+      exposure = { status: "known", priorItemIds };
+    } else {
+      return fail("invalid_session", "Invalid prior exposure status.");
+    }
+  }
   let source: RatesSource;
   if (!input.source || input.source === "standalone") {
     source = { kind: "standalone", owner: input.owner, synthetic: true };
@@ -1019,6 +1125,8 @@ export function createRatesSession(input: CreateRatesSessionInput): RatesActionR
       schema: RATES_SCHEMA,
       version: RATES_SESSION_VERSION,
       lessonId: RATES_LESSON_ID,
+      sessionId,
+      exposure,
       seq: 0,
       stage: "guess",
       paused: false,
@@ -1083,10 +1191,11 @@ function validateAttempt(
   raw: unknown,
   problem: RateProblem,
   slot: RatesPracticeSlot,
-  repeatItem: boolean,
+  expectedExposure: RatesExposureStatus,
+  legacyMode: boolean,
 ): RatesAttemptRecord | null {
   if (raw === null) return null;
-  if (!hasExactKeys(raw, ATTEMPT_KEYS)) return null;
+  if (!hasExactKeys(raw, legacyMode ? ATTEMPT_KEYS_LEGACY : ATTEMPT_KEYS)) return null;
   if (
     raw.itemId !== problem.id ||
     raw.itemVersion !== 1 ||
@@ -1113,12 +1222,44 @@ function validateAttempt(
   const math = computeRateMath(problem);
   const expectedCorrect = Number(raw.submitted) === math.answer;
   const expectedAssisted = raw.hintsUsed > 0 || raw.revealedBeforeAnswer;
-  const expectedEligible = !expectedAssisted && !raw.declaredGuess && !repeatItem;
+  if (raw.correct !== expectedCorrect || raw.assisted !== expectedAssisted) return null;
+
+  if (legacyMode) {
+    const exposureStatus: RatesExposureStatus = raw.repeatItem ? "repeat" : "unknown";
+    return {
+      itemId: raw.itemId,
+      itemVersion: 1,
+      day: raw.day,
+      atMs: raw.atMs,
+      submitted: raw.submitted,
+      correct: raw.correct,
+      assisted: raw.assisted,
+      hintsUsed: raw.hintsUsed,
+      revealedBeforeAnswer: raw.revealedBeforeAnswer,
+      declaredGuess: raw.declaredGuess,
+      repeatItem: raw.repeatItem,
+      exposureStatus,
+      independentEligible: false,
+      independentSuccess: false,
+    };
+  }
+
+  if (
+    typeof raw.exposureStatus !== "string" ||
+    !VALID_EXPOSURE_STATUSES.includes(raw.exposureStatus as RatesExposureStatus)
+  ) {
+    return null;
+  }
+  const expectedRepeat = expectedExposure === "repeat";
+  const expectedEligible =
+    problem.role !== "coach" &&
+    !expectedAssisted &&
+    !raw.declaredGuess &&
+    expectedExposure === "fresh";
   const expectedIndependent = expectedEligible && expectedCorrect;
   if (
-    raw.correct !== expectedCorrect ||
-    raw.assisted !== expectedAssisted ||
-    raw.repeatItem !== repeatItem ||
+    raw.exposureStatus !== expectedExposure ||
+    raw.repeatItem !== expectedRepeat ||
     raw.independentEligible !== expectedEligible ||
     raw.independentSuccess !== expectedIndependent
   ) {
@@ -1136,6 +1277,7 @@ function validateAttempt(
     revealedBeforeAnswer: raw.revealedBeforeAnswer,
     declaredGuess: raw.declaredGuess,
     repeatItem: raw.repeatItem,
+    exposureStatus: expectedExposure,
     independentEligible: raw.independentEligible,
     independentSuccess: raw.independentSuccess,
   };
@@ -1144,9 +1286,10 @@ function validateAttempt(
 function validateSlot(
   raw: unknown,
   problem: RateProblem,
-  repeatItem: boolean,
+  expectedExposure: RatesExposureStatus,
   maxAtMs: number,
   minOpenedAtMs: number,
+  legacyMode: boolean,
 ): RatesPracticeSlot | null {
   if (!hasExactKeys(raw, SLOT_KEYS)) return null;
   if (
@@ -1183,7 +1326,7 @@ function validateSlot(
     firstAttempt: null,
     retry: null,
   };
-  const firstAttempt = validateAttempt(raw.firstAttempt, problem, provisional, repeatItem);
+  const firstAttempt = validateAttempt(raw.firstAttempt, problem, provisional, expectedExposure, legacyMode);
   if (raw.firstAttempt !== null && !firstAttempt) return null;
   if (firstAttempt && firstAttempt.atMs > maxAtMs) return null;
   if (raw.retry !== null && !firstAttempt) return null;
@@ -1195,12 +1338,15 @@ function validateSlot(
   return provisional;
 }
 
-export function resumeRatesSession(raw: unknown): RatesResumeResult {
-  if (!isPlainRecord(raw)) return fail("invalid_session", "Saved rates session is not an object.");
+export function resumeRatesSession(rawInput: unknown): RatesResumeResult {
+  if (!isPlainRecord(rawInput)) return fail("invalid_session", "Saved rates session is not an object.");
+  const raw = rawInput as Record<string, unknown>;
   if (raw.version !== RATES_SESSION_VERSION || raw.schema !== RATES_SCHEMA) {
     return fail("unsupported_version", "Unsupported rates session version.");
   }
-  if (!hasExactKeys(raw, SESSION_KEYS)) {
+  const isCurrent = hasExactKeys(raw, SESSION_KEYS);
+  const isLegacy = !isCurrent && hasExactKeys(raw, SESSION_KEYS_LEGACY);
+  if (!isCurrent && !isLegacy) {
     return fail("invalid_session", "Saved rates session has missing or unexpected fields.");
   }
   if (raw.lessonId !== RATES_LESSON_ID) {
@@ -1246,18 +1392,37 @@ export function resumeRatesSession(raw: unknown): RatesResumeResult {
     }
     seenIds.add(id);
   }
-  const coachRepeat = source.kind === "lap" && source.reusesCoachItem;
-  const coach = validateSlot(raw.coach, SYNTHETIC_COACH_PROBLEM, coachRepeat, raw.lastAtMs, raw.startedAtMs);
+  let sessionId: string;
+  let exposure: RatesExposureContext;
+  if (isCurrent) {
+    if (typeof raw.sessionId !== "string" || !SESSION_ID_RE.test(raw.sessionId)) {
+      return fail("invalid_session", "Invalid session identifier.");
+    }
+    sessionId = raw.sessionId;
+    const validatedExposure = validateExposureContext(raw.exposure);
+    if (!validatedExposure) {
+      return fail("invalid_session", "Invalid session exposure history.");
+    }
+    exposure = validatedExposure;
+  } else {
+    const rec = rawInput as Record<string, unknown>;
+    sessionId = `legacy-${Number(rec.startedAtMs).toString(36)}-${Number(rec.seq)}`;
+    exposure = { status: "unknown", priorItemIds: [] };
+  }
+  const coachExposure = resolveExposureStatus("coach", SYNTHETIC_COACH_PROBLEM.id, source, exposure);
+  const coach = validateSlot(raw.coach, SYNTHETIC_COACH_PROBLEM, coachExposure, raw.lastAtMs, raw.startedAtMs, isLegacy);
   if (!coach || coach.openedAtMs === null) {
     return fail("invalid_session", "Invalid coach practice state.");
   }
   const appMinMs = coach.firstAttempt ? coach.firstAttempt.atMs : raw.startedAtMs;
+  const appExposure = resolveExposureStatus("application", SYNTHETIC_APPLICATION_PROBLEM.id, source, exposure);
   const application = validateSlot(
     raw.application,
     SYNTHETIC_APPLICATION_PROBLEM,
-    false,
+    appExposure,
     raw.lastAtMs,
     appMinMs,
+    isLegacy,
   );
   if (!application) {
     return fail("invalid_session", "Invalid application practice state.");
@@ -1365,7 +1530,8 @@ export function resumeRatesSession(raw: unknown): RatesResumeResult {
     let minMs = completedAtMs;
     for (let i = 0; i < raw.reviews.length; i++) {
       const problem = SYNTHETIC_REVIEW_PROBLEMS[i];
-      const slot = validateSlot(raw.reviews[i], problem, false, raw.lastAtMs, minMs);
+      const revExposure = resolveExposureStatus("review", problem.id, source, exposure);
+      const slot = validateSlot(raw.reviews[i], problem, revExposure, raw.lastAtMs, minMs, isLegacy);
       if (!slot || slot.openedAtMs === null || slot.openedDay === null) {
         return fail("invalid_session", "Invalid review slot.");
       }
@@ -1392,7 +1558,7 @@ export function resumeRatesSession(raw: unknown): RatesResumeResult {
     if (stage === "review_feedback" && (reviews.length === 0 || reviews.at(-1)!.firstAttempt === null)) {
       return fail("invalid_session", "Review feedback requires an attempted review.");
     }
-    if (raw.streak !== expectedStreak || raw.dueDay !== expectedDueDay) {
+    if (!isLegacy && (raw.streak !== expectedStreak || raw.dueDay !== expectedDueDay)) {
       return fail("invalid_session", "Persisted streak or due date disagrees with replayed history.");
     }
   }
@@ -1400,6 +1566,8 @@ export function resumeRatesSession(raw: unknown): RatesResumeResult {
     schema: RATES_SCHEMA,
     version: RATES_SESSION_VERSION,
     lessonId: RATES_LESSON_ID,
+    sessionId,
+    exposure,
     seq: Number(raw.seq),
     stage,
     paused: raw.paused,
@@ -1534,9 +1702,11 @@ export function advanceRatesSession(
       const slot = activeSlot(s)!;
       const math = computeRateMath(problem);
       const declaredGuess = action.guess === true;
-      const repeatItem = s.stage === "coach" && s.source.kind === "lap" && s.source.reusesCoachItem;
+      const exposureStatus = resolveExposureStatus(problem.role, problem.id, s.source, s.exposure);
+      const repeatItem = exposureStatus === "repeat";
       const assisted = slot.hintsUsed > 0 || slot.revealed;
-      const independentEligible = !assisted && !declaredGuess && !repeatItem;
+      const independentEligible =
+        problem.role !== "coach" && !assisted && !declaredGuess && exposureStatus === "fresh";
       const correct = Number(submitted) === math.answer;
       slot.firstAttempt = {
         itemId: problem.id,
@@ -1550,6 +1720,7 @@ export function advanceRatesSession(
         revealedBeforeAnswer: slot.revealed,
         declaredGuess,
         repeatItem,
+        exposureStatus,
         independentEligible,
         independentSuccess: independentEligible && correct,
       };
@@ -1658,19 +1829,31 @@ function buildDueInfo(session: RatesSession, atMs: number): RatesDueInfo {
 
 function buildVisual(problem: RateProblem, showBlockValues: boolean): RatesVisual {
   const math = computeRateMath(problem);
-  const blocks: RatesVisualBlock[] = Array.from({ length: math.totalBlocks }, (_, i) => {
+  const displayBlocks = Math.max(math.totalBlocks, math.hourBlocks);
+  const projectedBlocks = Math.max(0, math.hourBlocks - math.totalBlocks);
+  const excessBlocks = Math.max(0, math.totalBlocks - math.hourBlocks);
+  const blocks: RatesVisualBlock[] = Array.from({ length: displayBlocks }, (_, i) => {
     const index = i + 1;
     const minutesStart = i * math.blockMinutes;
     const minutesEnd = index * math.blockMinutes;
     const inOneHour = index <= math.hourBlocks;
+    const role: RatesBlockRole =
+      index > math.totalBlocks ? "projected" : inOneHour ? "observed" : "excess";
     const value = showBlockValues ? math.blockQuantity : null;
     const text = showBlockValues ? `${math.blockQuantity} ${problem.quantityUnit}` : "?";
+    const roleText =
+      role === "projected"
+        ? "projected to complete one hour"
+        : role === "excess"
+          ? "observed, outside one-hour target"
+          : "observed, inside one-hour target";
     const ariaLabel = showBlockValues
-      ? `Block ${index} of ${math.totalBlocks}, ${minutesStart} to ${minutesEnd} minutes, ${math.blockQuantity} ${problem.quantityUnit}, ${inOneHour ? "included in one hour" : "beyond one hour"}`
-      : `Block ${index} of ${math.totalBlocks}, ${minutesStart} to ${minutesEnd} minutes, ${inOneHour ? "included in one hour" : "beyond one hour"}, value hidden`;
+      ? `Block ${index} of ${displayBlocks}, ${minutesStart} to ${minutesEnd} minutes, ${math.blockQuantity} ${problem.quantityUnit}, ${roleText}`
+      : `Block ${index} of ${displayBlocks}, ${minutesStart} to ${minutesEnd} minutes, ${roleText}, value hidden`;
     return {
       index,
-      label: `Block ${index} of ${math.totalBlocks}`,
+      label: `Block ${index} of ${displayBlocks}`,
+      role,
       minutesStart,
       minutesEnd,
       minutes: math.blockMinutes,
@@ -1681,16 +1864,25 @@ function buildVisual(problem: RateProblem, showBlockValues: boolean): RatesVisua
       ariaLabel,
     };
   });
-  const scaleLabel = `${math.totalBlocks} equal ${math.blockMinutes}-minute blocks (${math.hourBlocks} blocks = 1 hour)`;
+  const scaleLabel =
+    projectedBlocks > 0
+      ? `${displayBlocks} equal ${math.blockMinutes}-minute blocks (${math.totalBlocks} observed plus ${projectedBlocks} projected to make 1 hour)`
+      : excessBlocks > 0
+        ? `${displayBlocks} equal ${math.blockMinutes}-minute blocks (${math.hourBlocks} inside 1 hour, ${excessBlocks} excess beyond 1 hour)`
+        : `${displayBlocks} equal ${math.blockMinutes}-minute blocks (${math.hourBlocks} observed = 1 hour)`;
   const summaryText = showBlockValues
-    ? `${scaleLabel}. Each ${math.blockMinutes}-minute block is ${math.blockQuantity} ${problem.quantityUnit}. Select ${math.hourBlocks} blocks for one hour.`
+    ? `${scaleLabel}. Each ${math.blockMinutes}-minute block is ${math.blockQuantity} ${problem.quantityUnit}. One hour uses ${math.hourBlocks} blocks.`
     : `${scaleLabel}. Values are hidden until revealed.`;
   return {
     totalBlocks: math.totalBlocks,
     hourBlocks: math.hourBlocks,
+    displayBlocks,
+    observedBlocks: math.totalBlocks,
+    projectedBlocks,
+    excessBlocks,
     blockMinutes: math.blockMinutes,
     scaleLabel,
-    keyboardNote: `Use Tab or arrow keys to move through the ${math.totalBlocks} equal ${math.blockMinutes}-minute blocks. The first ${math.hourBlocks} blocks make one hour.`,
+    keyboardNote: `Use Tab or arrow keys to move through the ${displayBlocks} equal ${math.blockMinutes}-minute blocks. The first ${math.hourBlocks} blocks make one hour.`,
     summaryText,
     blocks,
   };
@@ -1739,7 +1931,7 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
   } else if (recallIndependent.length < 2) {
     status = "insufficient_evidence";
     summaryText =
-      "Too little independent delayed-recall evidence yet. Repeats, hints, revealed answers and declared guesses stay excluded.";
+      "Too little independent delayed-recall evidence yet. Repeats, hints, revealed answers, declared guesses and unknown exposure stay excluded.";
   } else {
     const lastTwo = recallIndependent.slice(-2);
     if (lastTwo.every((x) => x.attempt.independentSuccess)) {
@@ -1774,6 +1966,9 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
     application: {
       attempted: appAttempt !== null,
       firstCorrect: appAttempt?.correct ?? null,
+      exposureStatus:
+        appAttempt?.exposureStatus ??
+        resolveExposureStatus("application", SYNTHETIC_APPLICATION_PROBLEM.id, session.source, session.exposure),
       independentEligible: appAttempt?.independentEligible ?? false,
       independentSuccess: appAttempt?.independentSuccess ?? false,
       assisted: appAttempt?.assisted ?? (session.application.hintsUsed > 0 || session.application.revealed),
@@ -1791,6 +1986,7 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
       revealedBeforeAnswerAttempts: reviewAttempts.filter((x) => x.attempt.revealedBeforeAnswer).length,
       declaredGuessAttempts: reviewAttempts.filter((x) => x.attempt.declaredGuess).length,
       repeatAttempts: reviewAttempts.filter((x) => x.attempt.repeatItem).length,
+      unknownExposureAttempts: reviewAttempts.filter((x) => x.attempt.exposureStatus === "unknown").length,
       retriedCount: reviewAttempts.filter((x) => x.slot.retry !== null).length,
       retryCorrectedCount: reviewAttempts.filter((x) => x.slot.retry?.correct === true).length,
       streak: session.streak,
@@ -1817,7 +2013,10 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
   const safeNow = isSafeMs(atMs) ? Math.max(atMs, session.lastAtMs) : session.lastAtMs;
   const due = session.completedDay === null ? null : buildDueInfo(session, safeNow);
   const freshReviewsRemaining = Math.max(0, SYNTHETIC_REVIEW_PROBLEMS.length - session.reviews.length);
-  const canStartReview = Boolean(due?.calendarDayReady && freshReviewsRemaining > 0);
+  const canStartReview =
+    session.stage === "summary" &&
+    !session.paused &&
+    Boolean(due?.calendarDayReady && freshReviewsRemaining > 0);
   const base = {
     lessonId: RATES_LESSON_ID,
     schema: RATES_SCHEMA,
@@ -1846,6 +2045,7 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
         quantityUnit: p.quantityUnit,
         minutes: p.minutes,
         rateUnit: p.rateUnit,
+        ...inputMeta(p),
         context: p.context,
         prompt,
       },
@@ -1975,6 +2175,7 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
       quantityUnit: p.quantityUnit,
       minutes: p.minutes,
       rateUnit: p.rateUnit,
+      ...inputMeta(p),
       context: p.context,
       prompt: p.prompt,
     },

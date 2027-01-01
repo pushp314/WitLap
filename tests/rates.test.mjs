@@ -438,6 +438,7 @@ test("Pre-answer views and accessible labels never expose answers or expected gu
       s = mustOk(advanceRatesSession(s, { type: "hint", atMs: T_DEC31_2355_IST + 3000 + h * 1000 }));
     }
   }
+  assert.equal(deriveRatesView(s, T_DEC31_2355_IST + 6000).canStartReview, false);
 
   // Wrong answer without reveal still hides 40 so learner can retry honestly
   s = mustOk(advanceRatesSession(s, { type: "submit_answer", value: "45", atMs: T_DEC31_2355_IST + 10000 }));
@@ -458,13 +459,39 @@ test("Pre-answer views and accessible labels never expose answers or expected gu
 
   // Answer application and advance to next IST calendar day for review (42 trays in 70 min -> 36)
   s = mustOk(advanceRatesSession(s, { type: "submit_answer", value: "27", atMs: T_DEC31_2355_IST + 20000 }));
+  const vAppSolved = deriveRatesView(s, T_DEC31_2355_IST + 20000);
+  assert.equal(vAppSolved.problem?.inputUnit, "litres");
+  assert.equal(vAppSolved.problem?.answerKind, "amount");
+  // Scale-up visual has full target row: 2 observed + 1 projected = 3 blocks
+  assert.equal(vAppSolved.visual?.totalBlocks, 2);
+  assert.equal(vAppSolved.visual?.hourBlocks, 3);
+  assert.equal(vAppSolved.visual?.displayBlocks, 3);
+  assert.equal(vAppSolved.visual?.observedBlocks, 2);
+  assert.equal(vAppSolved.visual?.projectedBlocks, 1);
+  assert.equal(vAppSolved.visual?.excessBlocks, 0);
+  assert.deepEqual(
+    vAppSolved.visual?.blocks.map((b) => b.role),
+    ["observed", "observed", "projected"],
+  );
+  assert.match(vAppSolved.visual?.blocks[2].ariaLabel ?? "", /projected/i);
   s = mustOk(advanceRatesSession(s, { type: "continue", atMs: T_DEC31_2355_IST + 21000 }));
+  assert.equal(deriveRatesView(s, T_JAN01_0000_IST).canStartReview, true);
+  assert.equal(deriveRatesView(mustOk(advanceRatesSession(s, { type: "pause", atMs: T_DEC31_2355_IST + 22000 })), T_JAN01_0000_IST).canStartReview, false);
   s = mustOk(advanceRatesSession(s, { type: "start_review", atMs: T_JAN01_0000_IST }));
+  // Once review is active, canStartReview MUST be false
+  assert.equal(deriveRatesView(s, T_JAN01_0000_IST).canStartReview, false);
+  assert.equal(deriveRatesView(s, T_JAN01_0000_IST).availableActions.includes("start_review"), false);
   for (let h = 0; h <= 2; h++) {
     const vRev = deriveRatesView(s, T_JAN01_0000_IST + h * 1000);
     assert.equal(vRev.solution, null);
     assert.doesNotMatch(JSON.stringify(vRev), /\b36\b|\b6\s+trays\b|scale_down|expectedGuess/);
-    if (h === 2) assert.equal(vRev.visual?.blocks.every((b) => b.value === null), true);
+    if (h === 2) {
+      assert.equal(vRev.visual?.blocks.every((b) => b.value === null), true);
+      assert.deepEqual(
+        vRev.visual?.blocks.map((b) => b.role),
+        ["observed", "observed", "observed", "observed", "observed", "observed", "excess"],
+      );
+    }
     if (h < 2) s = mustOk(advanceRatesSession(s, { type: "hint", atMs: T_JAN01_0000_IST + 1000 + h * 1000 }));
   }
 });
@@ -825,4 +852,149 @@ test("Storage adapter isolates guest and accounts, checks revisions, rejects cor
   assert.ok(mismatch instanceof RatesConflictError);
   assert.equal(mismatch.detail.reason, "owner_mismatch");
   assert.equal(stolenStore.locked, true);
+});
+
+test("Dept B regressions: standalone coach never gets independent credit, all scale-up/down visuals match full target axis, repeats and unknown exposure are excluded, and legacy records migrate safely", async () => {
+  // 1) Clean standalone coach attempt NEVER gets independent credit anywhere
+  let clean = mustOk(createRatesSession({ owner: "guest", atMs: T_DEC31_2355_IST, sessionId: "session-clean-01" }));
+  clean = mustOk(advanceRatesSession(clean, { type: "declare_guess", value: "smaller", atMs: T_DEC31_2355_IST + 10 }));
+  assert.equal(deriveRatesView(clean, T_DEC31_2355_IST + 10).problem?.inputUnit, "km/h");
+  assert.equal(deriveRatesView(clean, T_DEC31_2355_IST + 10).problem?.answerKind, "rate");
+  clean = mustOk(advanceRatesSession(clean, { type: "submit_answer", value: "40", atMs: T_DEC31_2355_IST + 20 }));
+  assert.equal(clean.coach.firstAttempt?.correct, true);
+  assert.equal(clean.coach.firstAttempt?.independentEligible, false);
+  assert.equal(clean.coach.firstAttempt?.independentSuccess, false);
+  assert.equal(deriveRatesEvidence(clean, T_DEC31_2355_IST + 20).coach.countedAsIndependent, false);
+  assert.equal(deriveRatesEvidence(clean, T_DEC31_2355_IST + 20).totals.independentSuccesses, 0);
+
+  // 2) Scale-up visuals for APP-1 (2+1=3), REV-2 (3+1=4), REV-4 (1+2=3), REV-6 (1+1=2)
+  //    and scale-down visuals for COACH-1 (4+2=6), REV-1 (6+1=7), REV-3 (4+1=5), REV-5 (3+1=4)
+  clean = mustOk(advanceRatesSession(clean, { type: "continue", atMs: T_DEC31_2355_IST + 30 }));
+  clean = mustOk(advanceRatesSession(clean, { type: "submit_answer", value: "27", atMs: T_DEC31_2355_IST + 40 }));
+  const vApp = deriveRatesView(clean, T_DEC31_2355_IST + 40);
+  assert.deepEqual(
+    [vApp.visual?.observedBlocks, vApp.visual?.projectedBlocks, vApp.visual?.excessBlocks, vApp.visual?.displayBlocks, vApp.visual?.blocks.length],
+    [2, 1, 0, 3, 3],
+  );
+  clean = mustOk(advanceRatesSession(clean, { type: "continue", atMs: T_DEC31_2355_IST + 50 }));
+  const expectedVisuals = [
+    ["36", 7, 0, 1, 7],
+    ["28", 3, 1, 0, 4],
+    ["36", 5, 0, 1, 5],
+    ["42", 1, 2, 0, 3],
+    ["42", 4, 0, 1, 4],
+    ["52", 1, 1, 0, 2],
+  ];
+  let rt = T_JAN01_2355_IST;
+  let rRun = clean;
+  for (const [ans, obs, proj, exc, disp] of expectedVisuals) {
+    rRun = mustOk(advanceRatesSession(rRun, { type: "start_review", atMs: rt }));
+    assert.equal(deriveRatesView(rRun, rt).canStartReview, false);
+    rRun = mustOk(advanceRatesSession(rRun, { type: "submit_answer", value: ans, atMs: rt + 10 }));
+    const vr = deriveRatesView(rRun, rt + 10);
+    assert.equal(vr.canStartReview, false);
+    assert.deepEqual(
+      [vr.visual?.observedBlocks, vr.visual?.projectedBlocks, vr.visual?.excessBlocks, vr.visual?.displayBlocks, vr.visual?.blocks.length],
+      [obs, proj, exc, disp, disp],
+    );
+    assert.equal(vr.visual?.blocks.filter((b) => b.role === "projected").length, proj);
+    assert.equal(vr.visual?.blocks.filter((b) => b.role === "excess").length, exc);
+    rRun = mustOk(advanceRatesSession(rRun, { type: "continue", atMs: rt + 20 }));
+    rt = (rRun.dueDay + 1) * 86400000;
+  }
+
+  // 3) Owner-specific exposure history persists across restarts & second standalone sessions
+  const db = makeFakeIndexedDB();
+  const s1Store = new RatesStore();
+  await s1Store.open(db, "guest");
+  let first = mustOk(s1Store.createSession({ atMs: T_DEC31_2355_IST, sessionId: "session-first-01" }));
+  first = mustOk(advanceRatesSession(first, { type: "declare_guess", value: "unsure", atMs: T_DEC31_2355_IST + 10 }));
+  first = mustOk(advanceRatesSession(first, { type: "submit_answer", value: "40", atMs: T_DEC31_2355_IST + 20 }));
+  first = mustOk(advanceRatesSession(first, { type: "continue", atMs: T_DEC31_2355_IST + 30 }));
+  first = mustOk(advanceRatesSession(first, { type: "submit_answer", value: "27", atMs: T_DEC31_2355_IST + 40 }));
+  assert.equal(first.application.firstAttempt?.independentSuccess, true);
+  assert.equal(first.application.firstAttempt?.exposureStatus, "fresh");
+  await s1Store.save(first);
+
+  // Restart with a fresh RatesStore instance for the SAME owner
+  const s2Store = new RatesStore();
+  await s2Store.open(db, "guest");
+  assert.ok(s2Store.exposureSnapshot().itemIds.includes(SYNTHETIC_APPLICATION_PROBLEM.id));
+
+  // Attempting to smuggle a second session claiming fresh exposure MUST fail closed
+  const smuggled = mustOk(createRatesSession({ owner: "guest", atMs: T_JAN01_2355_IST, sessionId: "session-smuggled-02" }));
+  let expErr = null;
+  try {
+    await s2Store.save(smuggled);
+  } catch (e) {
+    expErr = e;
+  }
+  assert.ok(expErr instanceof RatesConflictError);
+  assert.equal(expErr.detail.reason, "exposure_conflict");
+
+  // Reopen properly and create a second session seeded with the owner's exposure ledger
+  await s2Store.open(db, "guest");
+  let second = mustOk(s2Store.createSession({ atMs: T_JAN01_2355_IST, sessionId: "session-second-02" }));
+  second = mustOk(advanceRatesSession(second, { type: "declare_guess", value: "unsure", atMs: T_JAN01_2355_IST + 10 }));
+  second = mustOk(advanceRatesSession(second, { type: "submit_answer", value: "40", atMs: T_JAN01_2355_IST + 20 }));
+  second = mustOk(advanceRatesSession(second, { type: "continue", atMs: T_JAN01_2355_IST + 30 }));
+  second = mustOk(advanceRatesSession(second, { type: "submit_answer", value: "27", atMs: T_JAN01_2355_IST + 40 }));
+  assert.equal(second.application.firstAttempt?.correct, true);
+  assert.equal(second.application.firstAttempt?.repeatItem, true);
+  assert.equal(second.application.firstAttempt?.exposureStatus, "repeat");
+  assert.equal(second.application.firstAttempt?.independentEligible, false);
+  assert.equal(second.application.firstAttempt?.independentSuccess, false);
+
+  // Separate owner account:other has NO exposure leakage from guest
+  const otherStore = new RatesStore();
+  await otherStore.open(db, "account:other");
+  assert.deepEqual(otherStore.exposureSnapshot().itemIds, []);
+
+  // 4) Unknown exposure excludes attempts from independent evidence
+  let unk = mustOk(
+    createRatesSession({
+      owner: "guest",
+      atMs: T_DEC31_2355_IST,
+      sessionId: "session-unknown-01",
+      priorExposure: { status: "unknown" },
+    }),
+  );
+  unk = mustOk(advanceRatesSession(unk, { type: "declare_guess", value: "smaller", atMs: T_DEC31_2355_IST + 10 }));
+  unk = mustOk(advanceRatesSession(unk, { type: "submit_answer", value: "40", atMs: T_DEC31_2355_IST + 20 }));
+  unk = mustOk(advanceRatesSession(unk, { type: "continue", atMs: T_DEC31_2355_IST + 30 }));
+  unk = mustOk(advanceRatesSession(unk, { type: "submit_answer", value: "27", atMs: T_DEC31_2355_IST + 40 }));
+  assert.equal(unk.application.firstAttempt?.exposureStatus, "unknown");
+  assert.equal(unk.application.firstAttempt?.independentEligible, false);
+  assert.equal(unk.application.firstAttempt?.independentSuccess, false);
+  unk = mustOk(advanceRatesSession(unk, { type: "continue", atMs: T_DEC31_2355_IST + 50 }));
+  unk = mustOk(advanceRatesSession(unk, { type: "start_review", atMs: T_JAN01_2355_IST }));
+  unk = mustOk(advanceRatesSession(unk, { type: "submit_answer", value: "36", atMs: T_JAN01_2355_IST + 10 }));
+  const unkEv = deriveRatesEvidence(unk, T_JAN01_2355_IST + 20);
+  assert.equal(unkEv.recall.unknownExposureAttempts, 1);
+  assert.equal(unkEv.totals.independentAttempts, 0);
+  assert.equal(unkEv.totals.independentSuccesses, 0);
+
+  // 5) Legacy 25ba44c/dfea0b0 session and store record upgrade safely with unknown exposure
+  const legacySession = clone(first);
+  delete legacySession.sessionId;
+  delete legacySession.exposure;
+  delete legacySession.coach.firstAttempt.exposureStatus;
+  delete legacySession.application.firstAttempt.exposureStatus;
+  const legacyRes = mustOk(resumeRatesSession(legacySession));
+  assert.equal(legacyRes.exposure.status, "unknown");
+  assert.equal(legacyRes.application.firstAttempt?.submitted, "27");
+  assert.equal(legacyRes.application.firstAttempt?.exposureStatus, "unknown");
+  assert.equal(legacyRes.application.firstAttempt?.independentSuccess, false);
+
+  db.raw.set("rates-v1:legacy-user", {
+    schema: RATES_STORE_SCHEMA,
+    owner: "legacy-user",
+    revision: 3,
+    session: { ...legacySession, source: { kind: "standalone", owner: "legacy-user", synthetic: true } },
+  });
+  const legacyStore = new RatesStore();
+  await legacyStore.open(db, "legacy-user");
+  assert.equal(legacyStore.revision, 3);
+  assert.equal(legacyStore.exposureKnown, false);
+  assert.ok(legacyStore.exposureSnapshot().itemIds.includes(SYNTHETIC_APPLICATION_PROBLEM.id));
 });

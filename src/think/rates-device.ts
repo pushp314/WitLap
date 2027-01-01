@@ -1,23 +1,35 @@
 // Device storage adapter for rates-hour-v1 using the existing IndexedDB "slots" store.
 // Distinct namespace ("rates-v1:") keeps guest, accounts and Skill Dojo completely isolated.
-// No cloud schema changes, no free-form reflections, no emails, no raw notebook text.
-import { resumeRatesSession, type RatesSession } from "./rates.ts";
+// Tracks owner-specific append-only exposure history across sessions and restarts.
+import {
+  collectExposedItemIds,
+  createRatesSession,
+  RATES_MAX_EXPOSURE_ITEMS,
+  resumeRatesSession,
+  type CreateRatesSessionInput,
+  type RatesActionResult,
+  type RatesSession,
+} from "./rates.ts";
 
 export const RATES_STORAGE_PREFIX = "rates-v1:" as const;
 export const RATES_STORE_SCHEMA = "witlap-rates-store/1" as const;
 
 const OWNER_RE = /^(?:guest|account:[A-Za-z0-9_-]{1,128}|[A-Za-z0-9][A-Za-z0-9_-]{0,63})$/;
+const ITEM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const RECORD_KEYS = "owner revision schema session";
+const RECORD_KEYS_LEGACY = "owner revision schema session";
+const RECORD_KEYS = "exposureKnown exposureLedger owner revision schema session";
 
 export type RatesStoreRecord = {
   schema: typeof RATES_STORE_SCHEMA;
   owner: string;
   revision: number;
   session: RatesSession | null;
+  exposureKnown: boolean;
+  exposureLedger: string[];
 };
 
-export type RatesConflictReason = "stale" | "corrupt" | "owner_mismatch";
+export type RatesConflictReason = "stale" | "corrupt" | "owner_mismatch" | "exposure_conflict";
 
 export type RatesConflictDetail = {
   reason: RatesConflictReason;
@@ -50,7 +62,25 @@ function emptyRecord(owner: string): RatesStoreRecord {
     owner,
     revision: 0,
     session: null,
+    exposureKnown: true,
+    exposureLedger: [],
   };
+}
+
+function normalizeLedger(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length > RATES_MAX_EXPOSURE_ITEMS) return null;
+  const set = new Set<string>();
+  for (const id of raw) {
+    if (typeof id !== "string" || !ITEM_ID_RE.test(id)) return null;
+    set.add(id);
+  }
+  return [...set].sort();
+}
+
+function mergeLedgers(a: readonly string[], b: readonly string[]): string[] | null {
+  const set = new Set<string>([...a, ...b]);
+  if (set.size > RATES_MAX_EXPOSURE_ITEMS) return null;
+  return [...set].sort();
 }
 
 function validateRecord(
@@ -60,18 +90,30 @@ function validateRecord(
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, reason: "corrupt" };
   }
-  const proto = Object.getPrototypeOf(raw);
-  if (proto !== Object.prototype) return { ok: false, reason: "corrupt" };
+  if (Object.getPrototypeOf(raw) !== Object.prototype) return { ok: false, reason: "corrupt" };
   const keys = Object.keys(raw);
-  if (keys.some((k) => RESERVED_KEYS.has(k)) || keys.sort().join(" ") !== RECORD_KEYS) {
-    return { ok: false, reason: "corrupt" };
-  }
+  if (keys.some((k) => RESERVED_KEYS.has(k))) return { ok: false, reason: "corrupt" };
+  const sorted = keys.sort().join(" ");
+  const isCurrent = sorted === RECORD_KEYS;
+  const isLegacy = sorted === RECORD_KEYS_LEGACY;
+  if (!isCurrent && !isLegacy) return { ok: false, reason: "corrupt" };
   const rec = raw as Record<string, unknown>;
   if (rec.schema !== RATES_STORE_SCHEMA) return { ok: false, reason: "corrupt" };
   if (!Number.isSafeInteger(rec.revision) || Number(rec.revision) < 0) {
     return { ok: false, reason: "corrupt" };
   }
   if (rec.owner !== expectedOwner) return { ok: false, reason: "owner_mismatch" };
+
+  let exposureKnown = true;
+  let exposureLedger: string[] = [];
+  if (isCurrent) {
+    if (typeof rec.exposureKnown !== "boolean") return { ok: false, reason: "corrupt" };
+    const ledger = normalizeLedger(rec.exposureLedger);
+    if (!ledger) return { ok: false, reason: "corrupt" };
+    exposureKnown = rec.exposureKnown;
+    exposureLedger = ledger;
+  }
+
   if (rec.session === null) {
     return {
       ok: true,
@@ -80,6 +122,8 @@ function validateRecord(
         owner: expectedOwner,
         revision: Number(rec.revision),
         session: null,
+        exposureKnown,
+        exposureLedger,
       },
     };
   }
@@ -88,6 +132,10 @@ function validateRecord(
   if (resumed.session.source.owner !== expectedOwner) {
     return { ok: false, reason: "owner_mismatch" };
   }
+  const merged = mergeLedgers(exposureLedger, collectExposedItemIds(resumed.session));
+  if (!merged) return { ok: false, reason: "corrupt" };
+  if (isLegacy) exposureKnown = resumed.session.exposure.status === "known";
+  else exposureKnown = exposureKnown && resumed.session.exposure.status === "known";
   return {
     ok: true,
     record: {
@@ -95,8 +143,19 @@ function validateRecord(
       owner: expectedOwner,
       revision: Number(rec.revision),
       session: resumed.session,
+      exposureKnown,
+      exposureLedger: merged,
     },
   };
+}
+
+function checkCrossSessionExposure(
+  stored: RatesStoreRecord,
+  candidate: RatesSession,
+): boolean {
+  if (!stored.session || candidate.sessionId === stored.session.sessionId) return true;
+  if (!stored.exposureKnown && candidate.exposure.status !== "unknown") return false;
+  return stored.exposureLedger.every((id) => candidate.exposure.priorItemIds.includes(id));
 }
 
 export class RatesStore {
@@ -104,6 +163,8 @@ export class RatesStore {
   revision = 0;
   locked = false;
   local = false;
+  exposureKnown = true;
+  exposureLedger: string[] = [];
   private db?: IDBDatabase;
   private owner = "";
   private key = "";
@@ -121,6 +182,8 @@ export class RatesStore {
     this.revision = 0;
     this.locked = false;
     this.local = !db;
+    this.exposureKnown = true;
+    this.exposureLedger = [];
     this.lastConflict = null;
     if (!db) return { revision: 0, session: null };
     const latest = await this.readSlot(db, key, owner);
@@ -138,21 +201,41 @@ export class RatesStore {
     }
     this.revision = latest.record.revision;
     this.session = latest.record.session ? structuredClone(latest.record.session) : null;
+    this.exposureKnown = latest.record.exposureKnown;
+    this.exposureLedger = [...latest.record.exposureLedger];
     return {
       revision: this.revision,
       session: this.session ? structuredClone(this.session) : null,
     };
   }
 
+  exposureSnapshot(): { known: boolean; itemIds: string[] } {
+    return { known: this.exposureKnown, itemIds: [...this.exposureLedger] };
+  }
+
+  createSession(input: Omit<CreateRatesSessionInput, "owner" | "priorExposure">): RatesActionResult {
+    if (!this.owner || !this.key) {
+      return { ok: false, code: "invalid_owner", message: "RatesStore must be opened first." };
+    }
+    return createRatesSession({
+      ...input,
+      owner: this.owner,
+      priorExposure: this.exposureKnown
+        ? { status: "known", itemIds: [...this.exposureLedger] }
+        : { status: "unknown" },
+    });
+  }
+
   conflictCopies(): RatesConflictDetail | null {
     return this.lastConflict ? structuredClone(this.lastConflict) : null;
   }
 
-  async readLatest(): Promise<{ revision: number; session: RatesSession | null }> {
+  async readLatest(): Promise<{ revision: number; session: RatesSession | null; exposureLedger: string[] }> {
     if (!this.db) {
       return {
         revision: this.revision,
         session: this.session ? structuredClone(this.session) : null,
+        exposureLedger: [...this.exposureLedger],
       };
     }
     const latest = await this.readSlot(this.db, this.key, this.owner);
@@ -169,6 +252,7 @@ export class RatesStore {
     return {
       revision: latest.record.revision,
       session: latest.record.session ? structuredClone(latest.record.session) : null,
+      exposureLedger: [...latest.record.exposureLedger],
     };
   }
 
@@ -232,11 +316,16 @@ export class RatesStore {
     const owner = this.owner;
     const key = this.key;
     const candidate = checked.session;
+    let nextLedger = mergeLedgers(this.exposureLedger, collectExposedItemIds(candidate));
+    if (!nextLedger) throw Error("Exposure history capacity exceeded");
+    let nextKnown = this.exposureKnown && candidate.exposure.status === "known";
     const nextRecord: RatesStoreRecord = {
       schema: RATES_STORE_SCHEMA,
       owner,
       revision: expectedRevision + 1,
       session: structuredClone(candidate),
+      exposureKnown: nextKnown,
+      exposureLedger: nextLedger,
     };
 
     if (this.db) {
@@ -275,6 +364,35 @@ export class RatesStore {
             tx.abort();
             return;
           }
+          if (!checkCrossSessionExposure(parsed.record, candidate)) {
+            conflict = {
+              reason: "exposure_conflict",
+              owner,
+              localRevision: expectedRevision,
+              storedRevision: parsed.record.revision,
+              local: structuredClone(candidate),
+              stored: parsed.record.session ? structuredClone(parsed.record.session) : null,
+            };
+            tx.abort();
+            return;
+          }
+          const merged = mergeLedgers(parsed.record.exposureLedger, collectExposedItemIds(candidate));
+          if (!merged) {
+            conflict = {
+              reason: "corrupt",
+              owner,
+              localRevision: expectedRevision,
+              storedRevision: parsed.record.revision,
+              local: structuredClone(candidate),
+              stored: parsed.record.session ? structuredClone(parsed.record.session) : null,
+            };
+            tx.abort();
+            return;
+          }
+          nextLedger = merged;
+          nextKnown = parsed.record.exposureKnown && candidate.exposure.status === "known";
+          nextRecord.exposureLedger = nextLedger;
+          nextRecord.exposureKnown = nextKnown;
           slot.put(nextRecord, key);
         };
         req.onerror = () => reject(req.error);
@@ -291,18 +409,38 @@ export class RatesStore {
         }
         throw err;
       });
-    } else if (expectedRevision !== this.revision) {
-      const detail: RatesConflictDetail = {
-        reason: "stale",
-        owner,
-        localRevision: expectedRevision,
-        storedRevision: this.revision,
-        local: structuredClone(candidate),
-        stored: this.session ? structuredClone(this.session) : null,
-      };
-      this.locked = true;
-      this.lastConflict = detail;
-      throw new RatesConflictError(detail);
+    } else {
+      if (expectedRevision !== this.revision) {
+        const detail: RatesConflictDetail = {
+          reason: "stale",
+          owner,
+          localRevision: expectedRevision,
+          storedRevision: this.revision,
+          local: structuredClone(candidate),
+          stored: this.session ? structuredClone(this.session) : null,
+        };
+        this.locked = true;
+        this.lastConflict = detail;
+        throw new RatesConflictError(detail);
+      }
+      if (
+        this.session &&
+        candidate.sessionId !== this.session.sessionId &&
+        (!this.exposureKnown && candidate.exposure.status !== "unknown" ||
+          !this.exposureLedger.every((id) => candidate.exposure.priorItemIds.includes(id)))
+      ) {
+        const detail: RatesConflictDetail = {
+          reason: "exposure_conflict",
+          owner,
+          localRevision: expectedRevision,
+          storedRevision: this.revision,
+          local: structuredClone(candidate),
+          stored: structuredClone(this.session),
+        };
+        this.locked = true;
+        this.lastConflict = detail;
+        throw new RatesConflictError(detail);
+      }
     }
 
     if (key !== this.key || owner !== this.owner) {
@@ -321,6 +459,8 @@ export class RatesStore {
 
     this.revision = nextRecord.revision;
     this.session = structuredClone(candidate);
+    this.exposureKnown = nextKnown;
+    this.exposureLedger = [...nextLedger];
     this.lastConflict = null;
     return {
       revision: this.revision,
