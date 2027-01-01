@@ -2,7 +2,7 @@
 import original from "./index.ts";
 import { validatePacket, type Packet } from "../src/v5/model.ts";
 // @ts-ignore generated private assets, excluded from git
-import { shell, lesson } from "../.wrangler/v5/files.js";
+import { shell, lesson, buildInfo } from "../.wrangler/v5/files.js";
 
 type Env = Parameters<typeof original.fetch>[1] & {
   V5_TICKET?: string;
@@ -50,16 +50,21 @@ export default {
       path = u.pathname;
     if (path !== "/v5" && !path.startsWith("/v5/"))
       return original.fetch(req, env);
+    // Access protects both origins at the edge. The header is only a missing-
+    // gateway tripwire. Never treat this header as a user identity or grant.
+    const loopback = ["127.0.0.1", "localhost"].includes(u.hostname);
     if (
-      u.hostname !== "witlap-staging.pusprajsharma314.workers.dev" &&
-      !["127.0.0.1", "localhost"].includes(u.hostname)
+      !loopback &&
+      ((u.origin !== "https://staging.witlap.tech" &&
+        u.origin !== "https://witlap-staging.pusprajsharma314.workers.dev") ||
+        !req.headers.get("Cf-Access-Jwt-Assertion"))
     )
       return reply(null, 404);
     if (!["GET", "HEAD"].includes(req.method)) return reply(null, 405);
-    if (path === "/v5") return Response.redirect(u.origin + "/v5/", 302);
     if (
       u.search &&
-      (path !== "/v5/" ||
+      ((path !== "/v5/" && path !== "/v5") ||
+        (u.searchParams.has("code") && u.searchParams.size !== 1) ||
         u.search.length > 2048 ||
         ![...u.searchParams.keys()].every(
           (k) =>
@@ -68,6 +73,23 @@ export default {
         ))
     )
       return reply(null, 400);
+    if (path === "/v5") {
+      const redirect = reply(null, 302);
+      redirect.headers.set("Location", u.origin + "/v5/" + u.search);
+      return redirect;
+    }
+    if (path === "/v5/version.json")
+      return reply(req.method === "HEAD" ? null : JSON.stringify(buildInfo));
+    if (path === "/v5/membership-preview.json")
+      return reply(
+        req.method === "HEAD"
+          ? null
+          : JSON.stringify({
+              fixture: true,
+              tier: "preview",
+              grants: ["advanced-practice-demo"],
+            }),
+      );
     if (path === "/v5/config") {
       const key = env.V5_PUBLISHABLE;
       if (!key || !/^sb_publishable_[\w-]+$/.test(key)) return reply(null, 503);
@@ -76,7 +98,7 @@ export default {
     const r1 =
       env.PIP_R1 === "true" && Object.hasOwn(lesson, "/v5/ps01.2/lesson.json");
     const series =
-      ["127.0.0.1", "localhost"].includes(u.hostname) &&
+      loopback &&
       env.PIP_SERIES === "true" &&
       Object.hasOwn(lesson, "/v5/series/index.json");
     if (path === "/v5/features")
@@ -104,7 +126,8 @@ export default {
           redirect: "error",
           signal: AbortSignal.timeout(6000),
         });
-        if (data.status === 204) return reply("null");
+        if (data.status === 204)
+          return reply(req.method === "HEAD" ? null : "null");
         if (!data.ok) return reply(null, 503);
         const value = (await data.json()) as Packet | null;
         if (value !== null) validatePacket(value);

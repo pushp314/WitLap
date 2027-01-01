@@ -1,0 +1,68 @@
+name: Private staging
+on:
+  pull_request:
+    branches: [develop/v5]
+  push:
+    branches: [develop/v5]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          npm ci
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium webkit
+          npm install --prefix "$RUNNER_TEMP/a11y" --no-save --ignore-scripts axe-core@4.14.1
+      - name: Guest, storage, PKCE, PWA, lessons and accessibility
+        run: |
+          export CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')"
+          export WEBKIT="$(python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().webkit.executable_path)')"
+          export V5_EVIDENCE="$RUNNER_TEMP/evidence"
+          export AXE_JS="$RUNNER_TEMP/a11y/node_modules/axe-core/axe.min.js"
+          bash tools/rc-ci.sh
+          python tools/rc2-mobile.py
+      - name: Validate isolated staging target with a placeholder
+        env:
+          VITE_PUBLIC_SITE_URL: https://staging.witlap.tech
+          VITE_SUPABASE_URL: https://ngyqmqecdmkygsajvvia.supabase.co
+          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_synthetic_test_only
+        run: |
+          npm run build:staging
+          node tools/env-guard.mjs --verify-staging-target
+          node tools/v5-worker.mjs
+          if [ "$GITHUB_EVENT_NAME" = push ]; then node tools/env-guard.mjs --verify-deploy staging; fi
+  private:
+    needs: regression
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop/v5' && github.repository == 'pushp314/WitLap' && vars.ENABLE_PRIVATE_STAGING == 'true'
+    runs-on: ubuntu-24.04
+    environment: staging
+    timeout-minutes: 10
+    concurrency:
+      group: witlap-private-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci && node tools/env-guard.mjs --verify-staging-target && node tools/build-v5.mjs && node tools/v5-worker.mjs
+      - name: Switch only the staged module after checking Access and branch head
+        env:
+          CF_STAGING_TOKEN: ${{ secrets.CF_STAGING_TOKEN }}
+          CF_STAGING_ACCOUNT: ${{ vars.CF_STAGING_ACCOUNT }}
+        run: node tools/release-stage.mjs

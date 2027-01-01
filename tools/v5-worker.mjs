@@ -4,14 +4,24 @@ import { readFileSync } from "node:fs";
 import worker from "../.wrangler/v5/stage.mjs";
 import { workshop, dayPacket } from "./content/week.mjs";
 
-const host = "witlap-staging.pusprajsharma314.workers.dev";
+const host = "staging.witlap.tech";
+const fallback = "witlap-staging.pusprajsharma314.workers.dev";
 const env = {
   V5_TICKET: "test-only",
   V5_PUBLISHABLE: "sb_publishable_fixture",
   ASSETS: { fetch: async () => new Response("unchanged", { status: 404 }) },
 };
 const get = (path, options = {}, bindings = env, hostname = host) =>
-  worker.fetch(new Request("https://" + hostname + path, options), bindings);
+  worker.fetch(
+    new Request("https://" + hostname + path, {
+      ...options,
+      headers: {
+        "Cf-Access-Jwt-Assertion": "synthetic-edge-marker",
+        ...options.headers,
+      },
+    }),
+    bindings,
+  );
 const packet = dayPacket(workshop("2026-12-31"));
 let calls = 0,
   source = packet;
@@ -31,7 +41,100 @@ globalThis.fetch = async (url, options) => {
   });
   return Response.json(source);
 };
-assert.equal((await get("/v5")).status, 302);
+const version = JSON.parse(readFileSync(".wrangler/v5/version.json", "utf8"));
+assert.deepEqual(Object.keys(version).sort(), [
+  "buildId",
+  "builtAt",
+  "commit",
+  "environment",
+  "release",
+]);
+assert.equal(version.environment, "staging");
+assert.equal(version.release, "5.0.0-rc.3");
+assert.match(version.commit, /^[0-9a-f]{40}$/);
+assert.equal(version.builtAt, new Date(version.builtAt).toISOString());
+assert.ok(
+  version.buildId.startsWith("rc3-" + version.commit.slice(0, 12) + "-"),
+);
+for (const hostname of [host, fallback]) {
+  const origin = "https://" + hostname;
+  for (const suffix of ["", "?code=fixture"]) {
+    const res = await get("/v5" + suffix, {}, env, hostname);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get("location"), origin + "/v5/" + suffix);
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+  }
+  assert.equal((await get("/v5/", {}, env, hostname)).status, 200);
+  for (const [path, expected] of [
+    ["/v5/version.json", version],
+    [
+      "/v5/membership-preview.json",
+      { fixture: true, tier: "preview", grants: ["advanced-practice-demo"] },
+    ],
+  ]) {
+    const res = await get(path, {}, env, hostname);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await res.json(), expected);
+    const head = await get(path, { method: "HEAD" }, env, hostname);
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), "");
+    assert.equal((await get(path + "?x=y", {}, env, hostname)).status, 400);
+    assert.equal(
+      (await get(path, { method: "POST" }, env, hostname)).status,
+      405,
+    );
+  }
+  for (const path of [
+    "/v5",
+    "/v5/",
+    "/v5/version.json",
+    "/v5/membership-preview.json",
+    "/v5/config",
+    "/v5/today",
+  ]) {
+    assert.equal(
+      (await worker.fetch(new Request(origin + path), env)).status,
+      404,
+    );
+    assert.equal(
+      (
+        await worker.fetch(
+          new Request("http://" + hostname + path, {
+            headers: { "Cf-Access-Jwt-Assertion": "fixture" },
+          }),
+          env,
+        )
+      ).status,
+      404,
+    );
+  }
+}
+for (const denied of [
+  "witlap.tech",
+  "witlap.pusprajsharma314.workers.dev",
+  host + ".invalid",
+  host + ":8443",
+  fallback + ".invalid",
+  "test." + host,
+]) {
+  for (const path of [
+    "/v5",
+    "/v5/",
+    "/v5/version.json",
+    "/v5/membership-preview.json",
+    "/v5/config",
+    "/v5/today",
+  ]) {
+    assert.equal((await get(path, {}, env, denied)).status, 404);
+  }
+}
+assert.equal((await get("/v5?next=bad")).status, 400);
+assert.equal((await get("/v5/?code=one&error=two")).status, 400);
+assert.equal(
+  (await get("/v5/?error=denied&error_description=test")).status,
+  200,
+);
 assert.equal((await get("/v5/", {}, env, "example.invalid")).status, 404);
 assert.equal((await get("/v5/today?day=2030-01-01")).status, 400);
 assert.equal((await get("/v5/today", { method: "POST" })).status, 405);
@@ -133,7 +236,7 @@ if (process.argv.includes("--r1")) {
   );
 } else {
   assert.equal((await get("/v5/ps01.2/memory.mp4", {}, r1)).status, 404);
-  assert.ok(readFileSync(".wrangler/v5/stage.mjs").length < 100000);
+  assert.ok(readFileSync(".wrangler/v5/stage.mjs").length < 115000);
 }
 console.log(
   "PASS Worker hostname, API, headers, strict projection, upstream failure, assets and flag gates",

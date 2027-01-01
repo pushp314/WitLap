@@ -1,3 +1,7 @@
+## Private V5 development
+
+For RC3 use the [V5 release and recovery guide](docs/Release-Runbook.md). Run the guest checks before private deployment. The stable root is separate from the lesson application. The V4 notes below document the earlier baseline.
+
 # WitLap v4 · launch candidate
 
 **Start with [the v4 guide](docs/V4.md).** This branch extends v3. The first lap and old reports retain their original keys. New laps personalise puzzle three by skill. The Library contains 19 source summaries, three WitLap notes and two forthcoming titles. Pip’s short voice cues are optional. Only user progress and score reports are exportable through the app.

@@ -1,5 +1,5 @@
 // Single source of truth for canonical public URL and share metadata.
-const DEFAULT_SITE_URL = "https://witlap.pusprajsharma314.workers.dev";
+const DEFAULT_SITE_URL = "https://witlap.tech";
 
 function normalizeSiteUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");

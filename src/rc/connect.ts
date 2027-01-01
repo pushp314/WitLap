@@ -1,3 +1,4 @@
+import { callbackUrl } from "./origin.ts";
 // Loaded only on account interaction or session recovery. No analytics or service role.
 import { AuthClient } from "@supabase/auth-js";
 import type { Profile } from "../v5/model.ts";
@@ -83,7 +84,7 @@ export async function connect() {
       const { data, error } = await auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: location.origin + "/v5/",
+          redirectTo: callbackUrl(location.origin),
           skipBrowserRedirect: true,
         },
       });

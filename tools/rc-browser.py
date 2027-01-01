@@ -150,6 +150,7 @@ with sync_playwright() as pw:
     click("close")
     click("start")
     p.locator("main .options button").first.click()
+    wait("keep")  # Wait for the IndexedDB commit before deliberate navigation.
     p.goto(url)
     wait("resume")
     assert not calls

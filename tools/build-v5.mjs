@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -17,13 +18,20 @@ const bundle = async (path, platform = "browser") =>
       target: "es2022",
     })
   ).outputFiles[0].text;
+const lessonCSS = "src/think/lesson.css";
 const shell = {
   "/v5/": ["text/html; charset=utf-8", source("index.html")],
   "/v5/entry.js": [
     "text/javascript; charset=utf-8",
     await bundle("src/v5/entry.ts"),
   ],
-  "/v5/style.css": ["text/css; charset=utf-8", source("style.css")],
+  "/v5/style.css": [
+    "text/css; charset=utf-8",
+    source("style.css") +
+      (fs.existsSync(lessonCSS)
+        ? "\n" + fs.readFileSync(lessonCSS, "utf8")
+        : ""),
+  ],
   "/v5/app.webmanifest": [
     "application/manifest+json",
     JSON.stringify({
@@ -61,6 +69,32 @@ const lesson = process.argv.includes("--with-private-pip")
   : process.argv.includes("--with-private-r1")
     ? JSON.parse(fs.readFileSync(dir + "/lesson.json", "utf8"))
     : {};
+const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+const commit = git("rev-parse", "--verify", "HEAD");
+if (!/^[a-f0-9]{40}$/.test(commit)) throw Error("Expected Git commit SHA");
+const dirty = git(
+  "status",
+  "--porcelain",
+  "--",
+  "src",
+  "worker",
+  "tools/build-v5.mjs",
+  "package-lock.json",
+);
+const buildInfo = {
+  release: "5.0.0-rc.3",
+  commit,
+  environment: "staging",
+  builtAt: new Date().toISOString(),
+  buildId:
+    "rc3-" +
+    commit.slice(0, 12) +
+    "-" +
+    stamp.slice(0, 12) +
+    (dirty ? "-local" : "") +
+    (Object.keys(lesson).length ? "-media" : ""),
+};
+fs.writeFileSync(dir + "/version.json", JSON.stringify(buildInfo) + "\n");
 fs.writeFileSync(
   dir + "/files.js",
   "export const shell=" +
@@ -69,11 +103,15 @@ fs.writeFileSync(
     ) +
     ",lesson=" +
     JSON.stringify(lesson) +
+    ",buildInfo=" +
+    JSON.stringify(buildInfo) +
     ";",
 );
 const js = await bundle("worker/v5.ts", "neutral");
 if (
-  js.includes("npkqqghuqrfftumsvbkg") ||
+  /npkqqghuqrfftumsvbkg|sb_secret_|service_role|GOCSPX-/.test(
+    js + JSON.stringify(shell),
+  ) ||
   js.includes("SIM-BLOCK-") ||
   js.includes("SIM-WORKSHOP")
 )

@@ -54,7 +54,32 @@ const date = (d: string) =>
     timeZone: "UTC",
   });
 const image = (name: string) => `<img class="pip" src="/${name}.webp" alt="">`;
-const nav = ["Daily Lap", "Practice", "Progress", "Library"];
+import { createLab } from "../think/lab.ts";
+import { lessons as techniques } from "../think/engine.ts";
+const dojo = createLab({
+  render,
+  out: (s) => out(s),
+  button,
+  panel,
+  page: () => page,
+  closed: () => !dialog.open,
+  enter(id) {
+    if (page !== 4) {
+      page = 4;
+      playing = false;
+      navigate(4);
+    }
+    if (id) {
+      const method = history.state?.lesson ? "replaceState" : "pushState";
+      history[method]({ page: 4, lesson: id }, "", "/v5/#learn/" + id);
+    } else if (history.state?.lesson) {
+      history.back();
+      return;
+    }
+    dojo.setId(id);
+    render();
+  },
+});
 import { merge, verify, trends, sameSnapshot } from "../rc/sync.ts";
 import { archive } from "../rc/archive.ts";
 import type { Connection, Book } from "../rc/connect.ts";
@@ -131,6 +156,7 @@ async function readProfile() {
     if (e instanceof Conflict) invalid = true;
     else vault.blocked = true;
   }
+  await dojo.load(vault.db, user);
   actions();
 }
 async function refresh() {
@@ -182,7 +208,8 @@ function home() {
       hero("Pick up where you left off", date(l.packet.date)) +
       `<div class="panel">${progress(l)}<h2>${headings[position(l)]}</h2><p>Question ${position(l) + 1} of 5 · ${l.phase === "advice" ? "Your first choice is locked" : l.phase === "review" ? "Check the explanation" : "Ready when you are"}</p>${cta("resume", "Resume")}</div>`
     );
-  if (result) return finish(result);
+  if (result)
+    return finish(result) + (!qa ? dojo.suggestion() + dojo.invite() : "");
   if (p.history.length >= RESULT_LIMIT)
     return (
       hero("Your saved laps are full", "Progress") +
@@ -191,11 +218,16 @@ function home() {
     );
 
   return (
-    hero("Take five for yourself.", packet ? date(packet.date) : "Daily Lap") +
+    hero(
+      p.history.length || qa
+        ? "Take five for yourself."
+        : "Think first with Pip.",
+      packet ? date(packet.date) : "Daily Lap",
+    ) +
     `<section class="panel welcome"><h2>Five questions. Your call.</h2><p>Think first. Pip offers a tip on two questions. It might be wrong.</p>
     <div class="pills">${["Numbers", "Reading", "Logic", "Rates"].map(tag).join("")}</div>
     ${packet ? cta("start", "Start my lap") : error ? `<p role="status">${safe(error)}</p>${button("retry", "Try again")}` : '<div class="skeleton" aria-label="Getting today’s lap"></div>'}
-    </section>${!qa && !p.history.length ? button("guide", "How does it work?") : ""}${button("page:1", "Explore free practice", "quiet")}${p.history.length ? button("report:0", "View last report") : ""}`
+    </section>${!qa ? (!p.history.length ? dojo.welcome() : "") + dojo.suggestion() : ""}${!qa && !p.history.length ? button("guide", "How does it work?") : ""}${button("page:1", "Explore free practice", "quiet")}${p.history.length ? button("report:0", "View last report") : ""}`
   );
 }
 const position = (l: Lap) => l.lines.length - (l.phase === "review" ? 1 : 0);
@@ -315,7 +347,7 @@ function practice() {
   ${cta("rehearse", "Untimed rehearsal")}${!focusRecord() && p.focus.length >= RESULT_LIMIT ? capacity() : button("focus", focusRecord() ? "View original" : "One-minute round")}</section>
   ${enabled ? '<section class="panel">' + badge("Learn with Pip · Play & Solve") + "<h2>The memory walk</h2>" + button("pip", "Try Memory Walk") + "</section>" : ""}
   ${allLessons ? '<section class="panel">' + badge("Play & Solve") + "<h2>Learn with Pip</h2>" + button("learn:list", "Browse private lessons") + "</section>" : ""}
-  <h2>Free practice</h2>${drills.map((d) => button("drill:" + d.id, d.title + " · " + d.level + (p.practice[d.id] ? " · Review" : ""), "list")).join("")}`
+  ${qa ? "" : dojo.suggestion() + button("case:open:advice", "AI vs You") + button("case:open:arcade", "Mind Arcade") + button("case:open:story", "Pip Adventures")}<h2>Free practice</h2>${drills.map((d) => button("drill:" + d.id, d.title + " · " + d.level + (p.practice[d.id] ? " · Review" : ""), "list")).join("")}`
   );
 }
 let sample = 0;
@@ -325,6 +357,7 @@ function journey() {
   const overview =
     hero("My Journey", "Progress", "winner") +
     (!lab ? routeCard() : "") +
+    (!qa ? dojo.insights() : "") +
     `<h2>Saved laps${p.history.length ? " · " + p.history.length : ""}</h2>${p.history.map((l, i) => (i === 5 ? "<details><summary>Earlier laps</summary>" : "") + button("report:" + i, date(l.packet.date) + " · " + facts(l).final + "/5", "list")).join("") || "<p>Complete your first lap to see a report.</p>"}${p.history.length > 5 ? "</details>" : ""}`;
   if (!lab) return overview + button("page:1", "Explore free practice");
   return (
@@ -651,7 +684,7 @@ async function account(op: string, num?: string) {
           : code === "storage"
             ? "Reload saved progress before connecting."
             : "Couldn’t verify access. Check your connection or sign in again.";
-    if (page === 3 && atRequest === panelEpoch)
+    if ((page === 3 || op === "login") && atRequest === panelEpoch)
       panel(
         "<h2>Couldn’t continue</h2><p>" +
           msg +
@@ -694,13 +727,13 @@ async function recover() {
     }
   } catch {
     out(
-      "Couldn’t confirm your session. Guest mode is active. Reconnect in Library.",
+      "Couldn’t confirm your session. Guest mode is active. Reconnect in Profile.",
     );
   }
 }
 
 function library() {
-  if (!qa) return accounts();
+  if (!qa) return accounts() + dojo.extra(p);
   return (
     hero("Your space", "Private preview", "reader") +
     `<section class="panel"><h2>Demo profile ${user}</h2><p>Two separate practice profiles share today’s five questions. Your choices stay on this device. Keep this preview for internal tests only.</p>
@@ -723,12 +756,16 @@ function render(focus = true) {
   if (playing && !p.active) playing = false;
   board.innerHTML = playing
     ? question(p.active!)
-    : [home, practice, journey, library][page]();
+    : [home, practice, journey, library, dojo.view][page]();
+  if (page === 3 && !qa) dojo.about();
   $("nav").hidden = playing;
   document
-    .querySelectorAll("[data-page]")
+    .querySelectorAll<HTMLElement>("[data-page]")
     .forEach((b, i) =>
-      b.setAttribute("aria-current", page === i ? "page" : "false"),
+      b.setAttribute(
+        "aria-current",
+        page === Number(b.dataset.page) ? "page" : "false",
+      ),
     );
   $("#who").textContent = qa ? "Demo " + user : accountId ? "Account" : "Guest";
   $("header button").setAttribute(
@@ -771,6 +808,7 @@ function dismiss() {
   dialog.classList.remove("sharing");
   focusBusy = false;
   const op = remembered?.dataset.a;
+  dojo.leave();
   if (op?.startsWith("drill:")) render(false);
   const opener = remembered?.isConnected
     ? remembered
@@ -794,9 +832,15 @@ window.onpopstate = (ev) => {
     return;
   }
   // A programmatic Close already restored focus and scroll.
-  const target = [0, 1, 2, 3].includes(ev.state?.page) ? ev.state.page : 0;
+  const target = [0, 1, 2, 3, 4].includes(ev.state?.page) ? ev.state.page : 0;
   const lap = !!(ev.state?.lap && p.active);
-  if (page === target && playing === lap) return;
+  if (
+    page === target &&
+    playing === lap &&
+    (page !== 4 || (ev.state?.lesson || "") === dojo.id())
+  )
+    return;
+  dojo.setId(target === 4 ? ev.state?.lesson || "" : "");
   panelEpoch++;
   page = target;
   playing = lap;
@@ -1058,9 +1102,11 @@ async function action(key: string) {
   if (working) return;
   const [a, arg] = key.split(":"),
     i = Number(arg);
+  if (dojo.busy()) return;
   if (!qa && ["profile", "clear", "confirm", "backup"].includes(a)) return;
   if (a === "learn" && allLessons)
     return lessonPlayer.go(arg, key.split(":")[2]);
+  if (a === "lab" || a === "case") return dojo.run(key);
   if (a === "acct") return account(arg, key.split(":")[2]);
   if (a === "guide")
     return panel(
@@ -1080,6 +1126,14 @@ async function action(key: string) {
     return;
   }
   if (a === "page") {
+    if (history.state?.lesson) {
+      if (i === 4) {
+        history.back();
+        return;
+      }
+      history.replaceState({ page: 4 }, "", location.pathname);
+    }
+    dojo.setId("");
     panelEpoch++;
     playing = false;
     justCompleted = false;
@@ -1343,11 +1397,22 @@ document.addEventListener("submit", (e) => {
   e.preventDefault();
   const f = e.target as HTMLFormElement;
   const values = [...f.querySelectorAll("input")].map((x) => x.value);
+  if (f.id === "think") void dojo.submit(f).catch(handle);
   if (f.id === "pipTry" && allLessons)
     void lessonPlayer.submit(values).catch(handle);
   if (f.id === "number") void respond(values[0]).catch(handle);
   if (f.id === "try") void tryDrill(String(Number(values[0]))).catch(handle);
   if (f.id === "recall") void checkRecall(values).catch(handle);
+});
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || el.id !== "parts") return;
+  const parts = el.valueAsNumber,
+    factor = Number(el.dataset.factor);
+  board
+    .querySelectorAll(".segments b")
+    .forEach((item, i) => item.classList.toggle("selected", i < parts));
+  $("#whole").textContent = parts + " × " + factor + " = " + parts * factor;
 });
 document.addEventListener("change", (e) => {
   const target = e.target as HTMLSelectElement;
@@ -1358,6 +1423,10 @@ document.addEventListener("change", (e) => {
   }
 });
 async function boot() {
+  const linked =
+    !location.search &&
+    !qa &&
+    techniques.find((t) => location.hash === "#learn/" + t.id);
   history.scrollRestoration = "manual";
   history.replaceState(null, "", location.href);
   try {
@@ -1366,12 +1435,13 @@ async function boot() {
   try {
     if (!qa) await recover();
     await vault.open();
-    await readProfile();
   } catch {
     vault.blocked = true;
     actions();
   }
+  await readProfile();
   render(false);
+  if (linked) await dojo.run("lab:open:" + linked.id);
   void refresh();
   void fetch("/v5/features", { cache: "no-store", redirect: "error" })
     .then((r) => r.json())
@@ -1382,15 +1452,37 @@ async function boot() {
       if ([1, 2].includes(page) && !playing && !dialog.open) render(false);
     })
     .catch(() => {});
-  if ("serviceWorker" in navigator)
+  if ("serviceWorker" in navigator) {
+    const previous = navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (previous) $("#update").hidden = false;
+    });
     void navigator.serviceWorker
       .register("/v5/sw.js", { scope: "/v5/" })
       .catch(() => out("Offline launch is unavailable on this browser."));
+  }
   window.addEventListener("online", () => void refresh());
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && (!packet || packet.date !== ist())) void refresh();
   });
 }
+// A media link can also open in the current tab without a page load.
+window.addEventListener("hashchange", () => {
+  if (
+    qa ||
+    dialog.open ||
+    history.state?.lesson ||
+    location.search ||
+    working ||
+    dojo.busy()
+  )
+    return;
+  const t = techniques.find((x) => location.hash === "#learn/" + x.id);
+  if (t) {
+    history.replaceState(null, "", "/v5/");
+    void dojo.run("lab:open:" + t.id).catch(handle);
+  }
+});
 window.addEventListener("pageshow", (e) => {
   if (e.persisted && accountId) location.reload();
 });

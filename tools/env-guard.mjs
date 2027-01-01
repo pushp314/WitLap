@@ -10,10 +10,10 @@ export const ENVIRONMENTS = {
     expectedProjectRef: "ngyqmqecdmkygsajvvia",
     expectedSupabaseOrigin: "https://ngyqmqecdmkygsajvvia.supabase.co",
     forbiddenProjectRefs: ["npkqqghuqrfftumsvbkg"],
-    expectedSiteOrigin: "https://witlap-staging.pusprajsharma314.workers.dev",
+    expectedSiteOrigin: "https://staging.witlap.tech",
     expectedWorkerName: "witlap-staging",
     outDir: "dist-staging",
-    allowedBranches: null,
+    allowedBranches: ["develop/v5"],
     noindex: true,
   },
   production: {
@@ -21,7 +21,7 @@ export const ENVIRONMENTS = {
     expectedProjectRef: "npkqqghuqrfftumsvbkg",
     expectedSupabaseOrigin: "https://npkqqghuqrfftumsvbkg.supabase.co",
     forbiddenProjectRefs: ["ngyqmqecdmkygsajvvia"],
-    expectedSiteOrigin: "https://witlap.pusprajsharma314.workers.dev",
+    expectedSiteOrigin: "https://witlap.tech",
     expectedWorkerName: "witlap",
     outDir: "dist-production",
     allowedBranches: ["main", "v4/launch-candidate"],
@@ -61,6 +61,7 @@ function normalizeHttpsOrigin(raw, label) {
   }
   if (
     parsed.protocol !== "https:" ||
+    parsed.origin !== value ||
     parsed.pathname !== "/" ||
     parsed.search ||
     parsed.hash
@@ -96,6 +97,17 @@ function verifyWranglerTarget(cfg) {
       `wrangler.jsonc env.${cfg.name}.name is "${envBlock.name}", expected "${cfg.expectedWorkerName}".`,
     );
   }
+  if (
+    envBlock.main !== (cfg.name === "staging" ? "worker/v5.ts" : "worker/index.ts") ||
+    envBlock.assets?.binding !== "ASSETS" ||
+    envBlock.preview_urls !== false ||
+    envBlock.routes || envBlock.route || wrangler.routes || wrangler.route ||
+    (cfg.name === "staging" && (
+      envBlock.workers_dev !== true ||
+      envBlock.vars?.SHADOW_LAB !== "true" ||
+      JSON.stringify(envBlock.assets.run_worker_first) !== '["/v5","/v5/*"]'
+    ))
+  ) fail("Unexpected Worker entry point, routes, asset or runtime settings.");
   const expectedDir = `./${cfg.outDir}`;
   if (envBlock.assets?.directory !== expectedDir) {
     fail(
@@ -191,7 +203,7 @@ function verifyDeploy(target) {
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
     } catch {
-      fail("Unable to determine current Git branch for production deploy check.");
+      fail("Unable to determine current Git branch for deploy check.");
     }
     if (!cfg.allowedBranches.includes(branch)) {
       fail(
@@ -313,7 +325,8 @@ function verifyDeploy(target) {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const [, , cmd, target] = process.argv;
   if (cmd === "--verify-test-env") verifyTestEnv();
+  else if (cmd === "--verify-staging-target") verifyWranglerTarget(ENVIRONMENTS.staging);
   else if (cmd === "--verify-env") verifyEnv(target);
   else if (cmd === "--verify-deploy") verifyDeploy(target);
-  else fail("Usage: node tools/env-guard.mjs --verify-test-env | --verify-env <env> | --verify-deploy <env>");
+  else fail("Usage: node tools/env-guard.mjs --verify-test-env | --verify-staging-target | --verify-env <env> | --verify-deploy <env>");
 }

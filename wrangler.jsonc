@@ -31,7 +31,14 @@
       "assets": {
         "binding": "ASSETS",
         "directory": "./dist-staging",
-        "not_found_handling": "404-page"
+        "not_found_handling": "404-page",
+        "run_worker_first": [
+          "/v5",
+          "/v5/*"
+        ]
+      },
+      "vars": {
+        "SHADOW_LAB": "true"
       }
     },
     "production": {

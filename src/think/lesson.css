@@ -1,0 +1,356 @@
+/* Private V5 learning surfaces */
+nav {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  z-index: 5;
+}
+nav button {
+  font-size: clamp(0.7rem, 3.1vw, 0.82rem);
+}
+html {
+  scroll-padding-bottom: calc(104px + env(safe-area-inset-bottom));
+}
+main:has(.solve) h1 {
+  font-size: clamp(1.65rem, 6vw, 2.2rem);
+}
+main > .spread > .quiet {
+  width: auto;
+  margin: 0;
+  padding-inline: 5px;
+}
+main > .spread {
+  margin-bottom: 14px;
+}
+.signin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 20px;
+}
+.signin button {
+  padding: 9px 6px;
+  font-size: 0.94rem;
+  margin: 0;
+}
+.signin button:first-child {
+  flex: 1.5;
+  background: #26251f;
+  color: white;
+  border-color: #26251f;
+}
+.signin button.quiet {
+  flex: 1;
+}
+.technique {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.technique button,
+.technique small {
+  margin: 0;
+  text-align: left;
+}
+.technique small {
+  padding: 6px 14px 0;
+}
+.technique button::after {
+  float: right;
+  content: "›";
+  color: var(--brand);
+}
+.lesson-link,
+.visual,
+.insight {
+  background: #e7f3ee;
+  border-radius: 22px;
+  padding: 20px;
+  color: #174d40;
+  margin: 18px 0;
+}
+.lesson-link .tag,
+.visual .tag,
+.lesson-link p,
+.insight p {
+  color: #285d52;
+}
+.lesson-link h2 {
+  margin: 8px 0;
+}
+.lesson-link button {
+  background: #215b50;
+  color: white;
+  border: 0;
+  margin: 4px 0 0;
+}
+.coach {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.coach p {
+  margin: 0;
+}
+.visual {
+  text-align: center;
+}
+.segments {
+  display: flex;
+  gap: 4px;
+  margin: 14px auto;
+}
+.segments b {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 60px;
+  border: 1px solid #618f85;
+  border-radius: 8px;
+  font:
+    bold 1.25rem Jak,
+    sans-serif;
+}
+.segments .selected {
+  background: #185748;
+  color: #fff;
+  animation: focuspart 0.35s ease-out;
+}
+.segments.less b:first-child {
+  flex: 4;
+}
+@keyframes focuspart {
+  from {
+    transform: translateY(5px);
+  }
+  to {
+    transform: none;
+  }
+}
+.equation {
+  font-size: 1.22rem;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 14px 0;
+  color: var(--ink);
+}
+.solve .question {
+  font-size: clamp(1.4rem, 5vw, 1.85rem);
+  line-height: 1.25;
+}
+.solve .rating {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.91rem;
+}
+.rating select {
+  max-width: 58%;
+  font-size: 1rem;
+  padding: 8px;
+}
+.solve .quiet {
+  margin: 5px 0;
+}
+.solve .cta {
+  margin-top: 12px;
+}
+.solve .options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.solve .options button {
+  margin: 0;
+}
+.pace output {
+  display: block;
+  text-align: center;
+  font-weight: 700;
+}
+.reflection {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.reflection button {
+  width: auto;
+  padding: 8px;
+  min-height: 44px;
+  margin: 0;
+  font-size: 0.87rem;
+}
+.list small {
+  margin: 5px 0;
+  font-weight: 450;
+}
+#update {
+  border: 2px solid var(--brand);
+  padding: 14px;
+  border-radius: 14px;
+}
+.pref-large {
+  font-size: 118%;
+}
+.pref-quiet * {
+  transition: none !important;
+  animation: none !important;
+}
+.pref-dark {
+  color-scheme: dark;
+  --paper: #181917;
+  --ink: #faf8f3;
+  --muted: #d2cfc6;
+  --line: #595950;
+  --soft: #413020;
+  --brand: #ffb77c;
+}
+.pref-dark
+  :is(
+    .panel,
+    dialog,
+    input,
+    select,
+    nav,
+    button,
+    .button,
+    dialog .x,
+    .chip,
+    .list,
+    .skills > *,
+    .scores div,
+    aside,
+    .card
+  ) {
+  background: #262722;
+  color: var(--ink);
+  border-color: var(--line);
+}
+.pref-dark p,
+.pref-dark small,
+.pref-dark label,
+.pref-dark footer,
+.pref-dark .tag {
+  color: #e3e1d9;
+}
+.pref-dark :is(.lesson-link, .insight, .visual) {
+  background: #133c35;
+  color: #e4fff5;
+}
+.pref-dark .segments .selected,
+.pref-dark .lesson-link button {
+  background: #b7e9d7;
+  color: #14372e;
+}
+.pref-dark button.cta,
+.pref-dark nav button[aria-current="page"] {
+  background: #ff984e;
+  color: #241401;
+}
+.pref-dark :focus-visible {
+  outline: 3px solid #ffbd73;
+}
+.pref-dark :is(.good, .bad, .chip, .result, .box) {
+  background: #30342e;
+  color: var(--ink);
+}
+@media (prefers-reduced-motion: reduce) {
+  .segments .selected {
+    animation: none;
+  }
+}
+@media (max-width: 370px) {
+  .signin button {
+    font-size: 0.85rem;
+  }
+  .lesson-link,
+  .insight,
+  .visual {
+    padding: 16px;
+  }
+  .solve .rating {
+    display: block;
+  }
+  .rating select {
+    max-width: 100%;
+  }
+}
+@media (min-width: 960px) and (min-height: 540px) {
+  .frame {
+    max-width: 860px;
+    padding-left: 232px;
+    padding-right: 24px;
+  }
+  nav {
+    inset: 104px auto auto max(24px, calc(50% - 404px));
+    width: 182px;
+    grid-template-columns: 1fr;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    padding: 8px;
+    gap: 4px;
+  }
+  nav button {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    padding: 14px;
+    font-size: 1rem;
+    text-align: left;
+  }
+  nav svg {
+    margin: 0;
+  }
+}
+@media (max-width: 379px) {
+  .pref-large nav button {
+    font-size: 0.61rem;
+  }
+}
+@container (max-width:17rem) {
+  nav {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  nav button {
+    min-height: 44px;
+  }
+}
+.scale {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.94rem;
+  margin-top: 8px;
+}
+.scale input {
+  flex: 1;
+  min-width: 60px;
+  min-height: 44px;
+  accent-color: #215b50;
+  padding: 0;
+  margin: 0;
+}
+.visual output {
+  font-weight: 700;
+}
+.lesson-link small {
+  margin-bottom: 0;
+}
+main > .lesson-link {
+  scroll-margin-block: 22px;
+}
+@media (max-height: 800px) {
+  .signin button {
+    min-height: 45px;
+  }
+  .lesson-link {
+    padding: 16px;
+  }
+  .lesson-link p {
+    margin: 8px 0;
+  }
+}
+@media(min-height:780px) and (max-width:600px) {
+  main:has(.solve) .visual { margin:14px 0; padding:14px }
+  main:has(.solve) .segments {margin:10px 0}
+  main:has(.solve) .segments b { min-height:52px }
+  main:has(.solve) .equation {margin:10px 0}
+}

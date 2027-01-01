@@ -6,7 +6,7 @@ const ENV_TARGETS = {
   staging: {
     projectRef: "ngyqmqecdmkygsajvvia",
     supabaseOrigin: "https://ngyqmqecdmkygsajvvia.supabase.co",
-    siteOrigin: "https://witlap-staging.pusprajsharma314.workers.dev",
+    siteOrigin: "https://staging.witlap.tech",
     workerName: "witlap-staging",
     outDir: "dist-staging",
     noindex: true,
@@ -14,7 +14,7 @@ const ENV_TARGETS = {
   production: {
     projectRef: "npkqqghuqrfftumsvbkg",
     supabaseOrigin: "https://npkqqghuqrfftumsvbkg.supabase.co",
-    siteOrigin: "https://witlap.pusprajsharma314.workers.dev",
+    siteOrigin: "https://witlap.tech",
     workerName: "witlap",
     outDir: "dist-production",
     noindex: false,
@@ -33,6 +33,7 @@ function resolveSiteUrl(raw: string | undefined): string {
   }
   if (
     parsed.protocol !== "https:" ||
+    parsed.origin !== value ||
     parsed.pathname !== "/" ||
     parsed.search ||
     parsed.hash

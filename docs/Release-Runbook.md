@@ -1,4 +1,36 @@
-# WitLap — Release, Environment & V5 Workspace Runbook
+# WitLap release and recovery guide
+
+## V5 RC3 private path
+
+The private application lives at https://staging.witlap.tech/v5/. The fallback is https://witlap-staging.pusprajsharma314.workers.dev/v5/. Both must sit behind Cloudflare Access. Use one origin throughout a test. Each has its own cookies, verifier, browser storage and offline cache. The root application and V5 are different builds. The stable production origin is https://witlap.tech. Keep it on the approved release until a separate founder decision.
+
+### Reproduce the candidate
+
+1. Check out the exact develop/v5 revision with Node 24 and run npm ci. Do not load production files. Run bash tools/rc-ci.sh with CHROMIUM, WEBKIT and AXE_JS set to compatible local binaries and axe.min.js. The private B012_CASES path is optional for public CI. The test driver exercises only synthetic loopback data. Run python tools/rc2-mobile.py separately on the same build. Preserve logs privately. Test-only data, signed redirects and contact information do not belong in public artifacts.
+2. For a full root rehearsal use the staging settings in .env.example and the staging publishable key. Run npm run build:staging and node tools/env-guard.mjs --verify-deploy staging. Use placeholder credentials for offline checks only. Never upload a placeholder root. A V5-only update uses node tools/build-v5.mjs followed by node tools/v5-worker.mjs. The Worker module embeds the V5 shell. Reuse the existing root assets and runtime. Confirm the 13 static shell entries are available and the two font filenames still match.
+3. Inspect .wrangler/v5/version.json. Reject local, untracked or private-media variants. The application release, Git SHA, build ID, time and staging designation differ from the Cloudflare version ID. Check /v5/version.json after Access and Profile → About WitLap. The service worker excludes this endpoint, callback queries, entitlement previews, account code, login configuration and RPC responses. The cached shell may work offline after prior authorised access. Never use real data on a shared test device.
+4. On both staging hosts verify Access redirects without credentials for /v5, /v5/, /v5/entry.js, /v5/config, /v5/today, /v5/version.json and /v5/membership-preview.json. Never store redirects or assertions. Check the Worker target, single allow policy, preview URLs disabled, prior deployment ID, live digest and all four bindings. Abort on drift. V5 refuses unfamiliar HTTPS origins and missing edge assertions. The presence check cannot authenticate a person. Keep Access enabled at the edge.
+5. The staging-only publisher uploads a version with keep_assets and strict inherited secret bindings and checks the active version before switching. Keep ASSETS, SHADOW_LAB and both V5 secrets. Confirm runtime and compatibility date exactly. A previous undeployed upload is a stop condition. Inspect its origin before continuing. Do not delete versions to clear this check. Verify the active module digest, preserved bindings and Access after deployment. Keep a private mapping of version ID, build identifier, source SHA, digest and rollback target.
+6. Rehearse rollback on staging only. Pause internal use and preserve device exports. Verify the prior RC2 version and its assets, switch it to 100% on witlap-staging, confirm the version and Access, then restore the exact RC3 version at 100% and verify again. Check the preview route with an authorised browser. RC2 does not display the separate lesson store. Do not roll the recovery schema back or wipe site data. If a check fails, protect Access, stop rollout and reconcile any concurrent deployment before switching traffic.
+
+### Authentication and manual setup
+
+- RE-01, RE-02 and RE-07 use the exact origins above. Set the staging Supabase site URL to https://staging.witlap.tech and explicitly allow https://staging.witlap.tech/v5/ plus https://witlap-staging.pusprajsharma314.workers.dev/v5/ for PKCE. Keep separate root callbacks where root testing is required. Do not use wildcard redirects. The Google client must allow https://ngyqmqecdmkygsajvvia.supabase.co/auth/v1/callback and the intended test accounts. Keep nonce checks on. An Access session does not sign in to the app.
+- Use test identities. Cancel once. Sign in, reload the same tab, compare before copying any guest progress, verify the backup on another browser and confirm a different identity cannot see it. Profile offers a separate copy of missing guest techniques. Lesson history stays on this device. Verify context loss on app-to-browser transitions, sign out, expiry and reconnect. The team must verify actual consent and callback behavior on both mobile platforms.
+- RE-03 requires protected main with a review and release checks, no force pushes or deletion, and founder-controlled merges. Check the existing settings before edits. Keep develop/v5 fast-forward development available. Restrict the staging environment to develop/v5 and production to main with mandatory founder review. Pin the deployment code and review changes to workflows, build code and release policy before enabling writes.
+- RE-04 requires a token limited to Individual Workers → witlap-staging with the minimum version upload, deployment and read access. Never use an account-wide write token. Do not grant route, DNS, Access, billing or production rights. Confirm resource scope in the provider console. Provision CF_STAGING_TOKEN as a staging environment secret and CF_STAGING_ACCOUNT as a staging variable. Never put them in a pull request or a VITE variable.
+- RE-05 and RE-06 are in .github/workflows/private-staging.yml. CI on push and pull request has read-only repository permissions. Publishing is opt-in. Only after scope and Access checks set the repository variable ENABLE_PRIVATE_STAGING to true. Run two synthetic revisions to check serialization and refusal of stale heads. Disable that variable when using the manual path. The publisher only changes the V5 module. Changes to the shared root require a separate tested asset build.
+- RE-08 is an inactive manual template in docs/production-release.yml.example. Keep it out of workflows until separately authorised. Verify the reviewed main SHA and private evidence, production-only environment variables, a distinct token restricted to the stable Worker, prior version and rollback procedure. Require founder environment approval for every production deployment. The current stable entry excludes V5. Never promote this staging module or its bindings directly. RE-09 is this guide and RE-10 is the private rehearsal above.
+
+### Checks for the founder
+
+Use a clean browser, continue as a guest and try Learn → Multiply by 25. Compare the two orders of calculation, move the slider and try the odd example. Complete notebook practice, independently answer the next question and then solve the shop problem. Test Back, restart offline, reconnect and revisit on another IST day. Verify that attempts, guesses and assisted solves stay distinct. Try Profile → Compare membership options. This is a fixture with no payments and no paid content. Test the earlier Daily Lap independently, including two scripted second opinions, first-choice preservation, sharing cancellation and subsequent recovery.
+
+---
+
+## Historical V4 baseline and root build procedure
+
+The following initialization record is retained for rollback context. Use the current V5 instructions above for private module updates. Any older live URLs or migration counts below are historical.
 
 Canonical public beta URL: `https://witlap.pusprajsharma314.workers.dev` (Worker: `witlap`, output: `dist-production/`)
 Private staging URL (Cloudflare Access protected): `https://witlap-staging.pusprajsharma314.workers.dev` (Worker: `witlap-staging`, output: `dist-staging/`)
@@ -25,8 +57,8 @@ Private staging URL (Cloudflare Access protected): `https://witlap-staging.puspr
 All `.env*` files except `.env.example` are gitignored (`.gitignore`). Never commit or print secret keys, service-role keys, database passwords, or OAuth client secrets.
 
 - **`.env.local` (shared only):** `VITE_SUPPORT_EMAIL=<verified-support-inbox>` (preserved locally in both workspaces), `VITE_SIGNUP_URL=`, `VITE_TURNSTILE_SITE_KEY=`
-- **`.env.staging.local`:** `VITE_PUBLIC_SITE_URL=https://witlap-staging.pusprajsharma314.workers.dev`, `VITE_SUPABASE_URL=https://ngyqmqecdmkygsajvvia.supabase.co`, staging `sb_publishable_` key
-- **`.env.production.local` (stable workspace only):** `VITE_PUBLIC_SITE_URL=https://witlap.pusprajsharma314.workers.dev`, `VITE_SUPABASE_URL=https://npkqqghuqrfftumsvbkg.supabase.co`, production `sb_publishable_` key
+- **`.env.staging.local`:** `VITE_PUBLIC_SITE_URL=https://staging.witlap.tech`, `VITE_SUPABASE_URL=https://ngyqmqecdmkygsajvvia.supabase.co`, staging `sb_publishable_` key
+- **`.env.production.local` (stable workspace only):** `VITE_PUBLIC_SITE_URL=https://witlap.tech`, `VITE_SUPABASE_URL=https://npkqqghuqrfftumsvbkg.supabase.co`, production `sb_publishable_` key
 
 | Command | Mode | Output | Supabase target | Safeguards |
 | --- | --- | --- | --- | --- |
