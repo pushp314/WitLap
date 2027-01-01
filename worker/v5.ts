@@ -189,8 +189,7 @@ export default {
         (series && path.startsWith("/v5/series/"))) &&
       Object.hasOwn(lesson, path)
     ) {
-      const [type, b64] = lesson[path],
-        bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const [type, b64] = (lesson as Record<string, [string, string]>)[path],        bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
       const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") || "");
       if (range) {
         const first = Number(range[1]),
