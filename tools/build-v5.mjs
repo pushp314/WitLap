@@ -176,12 +176,13 @@ const dirty = git(
   "package-lock.json",
 );
 const buildInfo = {
-  release: "5.0.0-rc.3",
+  release: "5.0.0-rc.4",
   commit,
   environment: "staging",
   builtAt: new Date().toISOString(),
+  shellDigest: stamp,
   buildId:
-    "rc3-" +
+    "rc4-" +
     commit.slice(0, 12) +
     "-" +
     stamp.slice(0, 12) +

@@ -207,7 +207,26 @@ export type RatesReviewAvailability =
   | "not_due"
   | "fresh_available"
   | "exhausted"
-  | "unknown_exposure";
+  | "unknown_exposure"
+  | "unresolved_conflict";
+
+export type RatesChronologyStatus =
+  | "known_reveal_first"
+  | "known_answer_first"
+  | "known_unrevealed"
+  | "historical_ambiguous"
+  | "disputed_unresolved";
+
+export type RatesDisputeInfo = {
+  status: "unresolved";
+  slots: string[];
+  itemIds: string[];
+  kinds?: string[];
+};
+
+export type RatesViewOptions = {
+  dispute?: RatesDisputeInfo | null;
+};
 
 export type RatesErrorCode =
   | "invalid_owner"
@@ -369,6 +388,9 @@ export type RatesView = {
   canStartReview: boolean;
   canStartPracticeReview: boolean;
   reviewAvailability: RatesReviewAvailability;
+  activeExposure: RatesExposureStatus | null;
+  activeReviewKind: RatesExposureStatus | null;
+  dispute: RatesDisputeInfo | null;
   evidence: RatesEvidence | null;
   plainText: string;
   accessibleLabel: string;
@@ -402,6 +424,7 @@ export type RatesEvidence = {
     assisted: boolean;
     revealedBeforeAnswer: boolean;
     declaredGuess: boolean;
+    disputed: boolean;
     retried: boolean;
     retryCorrected: boolean;
     retryAfterSolution: boolean;
@@ -415,6 +438,7 @@ export type RatesEvidence = {
     declaredGuessAttempts: number;
     repeatAttempts: number;
     unknownExposureAttempts: number;
+    disputedAttempts: number;
     retriedCount: number;
     retryCorrectedCount: number;
     streak: number;
@@ -430,13 +454,23 @@ export type RatesEvidence = {
     independentAttempts: number;
     independentSuccesses: number;
     excludedAttempts: number;
+    disputedAttempts: number;
+  };
+  disputed: boolean;
+  unresolvedSlots: string[];
+  disputedItemIds: string[];
+  chronology: {
+    coach: RatesChronologyStatus;
+    application: RatesChronologyStatus;
+    reviews: { itemId: string; status: RatesChronologyStatus }[];
   };
   status:
     | "not_started"
     | "in_progress"
     | "insufficient_evidence"
     | "needs_practice"
-    | "emerging_recall";
+    | "emerging_recall"
+    | "unresolved_conflict";
   summaryText: string;
   promotion: false;
   assessment: false;
@@ -1956,7 +1990,35 @@ function buildSolution(problem: RateProblem): RatesSolution {
   };
 }
 
-function evaluateReviewPool(session: RatesSession, calendarDayReady: boolean) {
+export function classifyRevealChronology(
+  slot: RatesPracticeSlot,
+  opts?: { disputed?: boolean },
+): RatesChronologyStatus {
+  if (opts?.disputed) return "disputed_unresolved";
+  if (!slot.firstAttempt) return slot.revealed ? "known_reveal_first" : "known_unrevealed";
+  if (slot.firstAttempt.revealedBeforeAnswer) return "known_reveal_first";
+  if (slot.revealed) return "historical_ambiguous";
+  return "known_answer_first";
+}
+
+function isSlotDisputed(
+  dispute: RatesDisputeInfo | null,
+  slotKey: string,
+  itemId: string,
+): boolean {
+  if (!dispute || dispute.status !== "unresolved") return false;
+  return (
+    dispute.slots.includes(slotKey) ||
+    (slotKey.startsWith("review:") && dispute.slots.includes("review")) ||
+    dispute.itemIds.includes(itemId)
+  );
+}
+
+function evaluateReviewPool(
+  session: RatesSession,
+  calendarDayReady: boolean,
+  dispute: RatesDisputeInfo | null = null,
+) {
   const exposedIds = new Set<string>([
     ...session.exposure.priorItemIds,
     session.coach.itemId,
@@ -1976,7 +2038,8 @@ function evaluateReviewPool(session: RatesSession, calendarDayReady: boolean) {
     SYNTHETIC_REVIEW_PROBLEMS.find((p) => !inSessionIds.has(p.id)) ?? null;
   const freshReviewsRemaining = freshEligible.length;
   let reviewAvailability: RatesReviewAvailability;
-  if (session.completedDay === null) reviewAvailability = "not_ready";
+  if (dispute?.status === "unresolved") reviewAvailability = "unresolved_conflict";
+  else if (session.completedDay === null) reviewAvailability = "not_ready";
   else if (session.paused) reviewAvailability = "paused";
   else if (session.stage === "review" || session.stage === "review_feedback")
     reviewAvailability = "in_review";
@@ -1985,7 +2048,11 @@ function evaluateReviewPool(session: RatesSession, calendarDayReady: boolean) {
   else if (freshReviewsRemaining === 0) reviewAvailability = "exhausted";
   else if (!calendarDayReady) reviewAvailability = "not_due";
   else reviewAvailability = "fresh_available";
-  const atSummary = session.stage === "summary" && !session.paused && calendarDayReady;
+  const atSummary =
+    dispute?.status !== "unresolved" &&
+    session.stage === "summary" &&
+    !session.paused &&
+    calendarDayReady;
   const canStartReview = atSummary && nextFreshProblem !== null;
   const canStartPracticeReview =
     atSummary && nextFreshProblem === null && nextRepeatProblem !== null;
@@ -2000,28 +2067,70 @@ function evaluateReviewPool(session: RatesSession, calendarDayReady: boolean) {
   };
 }
 
-export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): RatesEvidence {
+export function deriveRatesEvidence(
+  session: RatesSession,
+  atMs = Date.now(),
+  options?: RatesViewOptions,
+): RatesEvidence {
+  const dispute = options?.dispute?.status === "unresolved" ? options.dispute : null;
   const safeNow = isSafeMs(atMs) ? Math.max(atMs, session.lastAtMs) : session.lastAtMs;
   const due = buildDueInfo(session, safeNow);
-  const pool = evaluateReviewPool(session, due.calendarDayReady);
+  const pool = evaluateReviewPool(session, due.calendarDayReady, dispute);
+  const coachDisputed = isSlotDisputed(dispute, "coach", session.coach.itemId);
+  const appDisputed = isSlotDisputed(dispute, "application", session.application.itemId);
   const coachAttempt = session.coach.firstAttempt;
   const appAttempt = session.application.firstAttempt;
   const reviewAttempts = session.reviews
-    .map((r) => ({ slot: r, attempt: r.firstAttempt }))
-    .filter((x): x is { slot: RatesPracticeSlot; attempt: RatesAttemptRecord } => x.attempt !== null);
-  const recallIndependent = reviewAttempts.filter((x) => x.attempt.independentEligible);
+    .map((r) => ({
+      slot: r,
+      attempt: r.firstAttempt,
+      disputed: isSlotDisputed(dispute, `review:${r.itemId}`, r.itemId),
+    }))
+    .filter(
+      (x): x is { slot: RatesPracticeSlot; attempt: RatesAttemptRecord; disputed: boolean } =>
+        x.attempt !== null,
+    );
+  const recallDisputedCount = reviewAttempts.filter((x) => x.disputed).length;
+  const recallIndependent = reviewAttempts.filter(
+    (x) => !x.disputed && x.attempt.independentEligible,
+  );
   const recallSuccesses = recallIndependent.filter((x) => x.attempt.independentSuccess);
-  const appIndependent = appAttempt?.independentEligible ? 1 : 0;
-  const appSuccess = appAttempt?.independentSuccess ? 1 : 0;
+  const appIndependent = !appDisputed && appAttempt?.independentEligible ? 1 : 0;
+  const appSuccess = !appDisputed && appAttempt?.independentSuccess ? 1 : 0;
+  const disputedAttempts = (appDisputed && appAttempt ? 1 : 0) + (coachDisputed && coachAttempt ? 1 : 0) + recallDisputedCount;
   const totalAttemptsRecorded =
     (coachAttempt ? 1 : 0) + (appAttempt ? 1 : 0) + reviewAttempts.length;
   const independentAttempts = appIndependent + recallIndependent.length;
   const independentSuccesses = appSuccess + recallSuccesses.length;
   const excludedAttempts = totalAttemptsRecorded - independentAttempts;
 
+  // Recompute conservative streak & dueDay when any slot is disputed so disputed
+  // answer-first credit never inflates streak or schedules a 3/7/14-day jump.
+  let effectiveStreak = session.streak;
+  let effectiveDueDay = session.dueDay;
+  if (dispute) {
+    effectiveStreak = 0;
+    effectiveDueDay = session.completedDay === null ? null : nextDueDay(session.completedDay, 0);
+    for (const r of reviewAttempts) {
+      effectiveStreak = !r.disputed && r.attempt.independentSuccess ? effectiveStreak + 1 : 0;
+      effectiveDueDay = nextDueDay(r.attempt.day, effectiveStreak);
+    }
+    if (reviewAttempts.length === 0 && session.reviews.some((r) => isSlotDisputed(dispute, `review:${r.itemId}`, r.itemId))) {
+      effectiveStreak = 0;
+      effectiveDueDay = session.lastDay;
+    }
+  }
+  const effectiveDueDateIst = effectiveDueDay === null ? null : dateFromDay(effectiveDueDay);
+  const effectiveCalendarReady =
+    !dispute && effectiveDueDay !== null && due.todayDay >= effectiveDueDay;
+
   let status: RatesEvidence["status"];
   let summaryText: string;
-  if (session.stage === "guess" && session.declaredGuess === null && !coachAttempt) {
+  if (dispute) {
+    status = "unresolved_conflict";
+    summaryText =
+      "Unresolved sync conflict detected. Disputed credit is withheld from score, streak, recall and scheduling until resolved. Both copies are preserved.";
+  } else if (session.stage === "guess" && session.declaredGuess === null && !coachAttempt) {
     status = "not_started";
     summaryText = "No attempt recorded yet. Synthetic local practice only.";
   } else if (!appAttempt) {
@@ -2068,11 +2177,12 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
       exposureStatus:
         appAttempt?.exposureStatus ??
         resolveExposureStatus("application", SYNTHETIC_APPLICATION_PROBLEM.id, session.source, session.exposure),
-      independentEligible: appAttempt?.independentEligible ?? false,
-      independentSuccess: appAttempt?.independentSuccess ?? false,
+      independentEligible: !appDisputed && (appAttempt?.independentEligible ?? false),
+      independentSuccess: !appDisputed && (appAttempt?.independentSuccess ?? false),
       assisted: appAttempt?.assisted ?? (session.application.hintsUsed > 0 || session.application.revealed),
       revealedBeforeAnswer: appAttempt?.revealedBeforeAnswer ?? false,
       declaredGuess: appAttempt?.declaredGuess ?? false,
+      disputed: appDisputed,
       retried: session.application.retry !== null,
       retryCorrected: session.application.retry?.correct === true,
       retryAfterSolution: session.application.retry?.afterSolution === true,
@@ -2086,13 +2196,14 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
       declaredGuessAttempts: reviewAttempts.filter((x) => x.attempt.declaredGuess).length,
       repeatAttempts: reviewAttempts.filter((x) => x.attempt.repeatItem).length,
       unknownExposureAttempts: reviewAttempts.filter((x) => x.attempt.exposureStatus === "unknown").length,
+      disputedAttempts: recallDisputedCount,
       retriedCount: reviewAttempts.filter((x) => x.slot.retry !== null).length,
       retryCorrectedCount: reviewAttempts.filter((x) => x.slot.retry?.correct === true).length,
-      streak: session.streak,
-      nextDueDay: session.dueDay,
-      nextDueDateIst: due.dueDateIst,
+      streak: effectiveStreak,
+      nextDueDay: effectiveDueDay,
+      nextDueDateIst: effectiveDueDateIst,
       reviewDuePolicy: "ist_calendar_day",
-      calendarDayReady: due.calendarDayReady,
+      calendarDayReady: effectiveCalendarReady,
       twentyFourHoursElapsed: due.twentyFourHoursElapsed,
       freshVariantsRemaining: pool.freshReviewsRemaining,
       reviewAvailability: pool.reviewAvailability,
@@ -2101,6 +2212,20 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
       independentAttempts,
       independentSuccesses,
       excludedAttempts,
+      disputedAttempts,
+    },
+    disputed: dispute !== null,
+    unresolvedSlots: dispute ? [...dispute.slots] : [],
+    disputedItemIds: dispute ? [...dispute.itemIds] : [],
+    chronology: {
+      coach: classifyRevealChronology(session.coach, { disputed: coachDisputed }),
+      application: classifyRevealChronology(session.application, { disputed: appDisputed }),
+      reviews: session.reviews.map((r) => ({
+        itemId: r.itemId,
+        status: classifyRevealChronology(r, {
+          disputed: isSlotDisputed(dispute, `review:${r.itemId}`, r.itemId),
+        }),
+      })),
     },
     status,
     summaryText,
@@ -2109,16 +2234,31 @@ export function deriveRatesEvidence(session: RatesSession, atMs = Date.now()): R
   };
 }
 
-export function deriveRatesView(session: RatesSession, atMs = Date.now()): RatesView {
+export function deriveRatesView(
+  session: RatesSession,
+  atMs = Date.now(),
+  options?: RatesViewOptions,
+): RatesView {
+  const dispute = options?.dispute?.status === "unresolved" ? options.dispute : null;
   const safeNow = isSafeMs(atMs) ? Math.max(atMs, session.lastAtMs) : session.lastAtMs;
-  const due = session.completedDay === null ? null : buildDueInfo(session, safeNow);
-  const pool = evaluateReviewPool(session, Boolean(due?.calendarDayReady));
+  const rawDue = session.completedDay === null ? null : buildDueInfo(session, safeNow);
+  const pool = evaluateReviewPool(session, Boolean(rawDue?.calendarDayReady), dispute);
   const {
     freshReviewsRemaining,
     canStartReview,
     canStartPracticeReview,
     reviewAvailability,
   } = pool;
+  const baseEv = dispute ? deriveRatesEvidence(session, safeNow, { dispute }) : null;
+  const due =
+    rawDue && dispute && baseEv
+      ? {
+          ...rawDue,
+          dueDay: baseEv.recall.nextDueDay,
+          dueDateIst: baseEv.recall.nextDueDateIst,
+          calendarDayReady: false,
+        }
+      : rawDue;
   const base = {
     lessonId: RATES_LESSON_ID,
     schema: RATES_SCHEMA,
@@ -2135,6 +2275,7 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
     canStartReview,
     canStartPracticeReview,
     reviewAvailability,
+    dispute,
   };
 
   if (session.stage === "guess") {
@@ -2166,6 +2307,8 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
       solution: null,
       firstAttempt: null,
       retry: null,
+      activeExposure: null,
+      activeReviewKind: null,
       evidence: null,
       plainText: `${p.context} ${prompt} Choose smaller, equal, larger, or unsure.`,
       accessibleLabel: `Prediction step for ${p.quantity} ${p.quantityUnit} in ${p.minutes} minutes. Choose smaller, equal, larger, or unsure.`,
@@ -2174,14 +2317,16 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
   }
 
   if (session.stage === "summary") {
-    const evidence = deriveRatesEvidence(session, safeNow);
+    const evidence = baseEv ?? deriveRatesEvidence(session, safeNow, { dispute });
     const availableActions: RatesAction["type"][] = session.paused
       ? ["resume"]
-      : canStartReview
-        ? ["start_review", "pause"]
-        : canStartPracticeReview
-          ? ["start_practice_review", "pause"]
-          : ["pause"];
+      : dispute
+        ? ["pause"]
+        : canStartReview
+          ? ["start_review", "pause"]
+          : canStartPracticeReview
+            ? ["start_practice_review", "pause"]
+            : ["pause"];
     return {
       ...base,
       problem: null,
@@ -2193,6 +2338,8 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
       solution: null,
       firstAttempt: null,
       retry: null,
+      activeExposure: null,
+      activeReviewKind: null,
       evidence,
       plainText: (session.paused ? "Paused. " : "") + evidence.summaryText + (due?.dueDateIst ? ` Next review date: ${due.dueDateIst} IST.` : ""),
       accessibleLabel: `Scale to one hour summary. ${evidence.summaryText}`,
@@ -2263,18 +2410,22 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
         ];
 
   const meta = inputMeta(p);
-  const reviewKind =
-    p.role === "review"
-      ? resolveExposureStatus("review", p.id, session.source, session.exposure)
-      : null;
+  const activeExposure =
+    slot.firstAttempt?.exposureStatus ??
+    resolveExposureStatus(p.role, p.id, session.source, session.exposure);
+  const activeReviewKind = p.role === "review" ? activeExposure : null;
   const roleLabel =
     p.role === "coach"
       ? "Guided example"
       : p.role === "application"
-        ? "Fresh application"
-        : reviewKind === "repeat"
+        ? activeExposure === "repeat"
+          ? "Repeat practice application"
+          : activeExposure === "unknown"
+            ? "Practice application (prior exposure unknown)"
+            : "Fresh application"
+        : activeReviewKind === "repeat"
           ? "Repeat practice review"
-          : reviewKind === "unknown"
+          : activeReviewKind === "unknown"
             ? "Practice review (prior exposure unknown)"
             : "Delayed review";
 
@@ -2309,6 +2460,8 @@ export function deriveRatesView(session: RatesSession, atMs = Date.now()): Rates
     solution,
     firstAttempt: slot.firstAttempt ? structuredClone(slot.firstAttempt) : null,
     retry: slot.retry ? structuredClone(slot.retry) : null,
+    activeExposure,
+    activeReviewKind,
     evidence: null,
     plainText,
     accessibleLabel,

@@ -422,6 +422,44 @@ try {
     ["SYNTH-RATE-REV-2", "SYNTH-RATE-REV-3", "SYNTH-RATE-REV-1"],
   );
 
+  // 10b) Conflict quarantine & resolve_conflict audit on userA's rates-hour-v1 (third-reader check)
+  await asRole(userA);
+  const reqFlag = "40000000-0000-4000-8000-0000000000f1";
+  const reqResolve = "40000000-0000-4000-8000-0000000000f2";
+  const reqAfterFlag = "40000000-0000-4000-8000-0000000000f3";
+  const curA = await sync("read", "rates-hour-v1");
+  const curRev = curA.state;
+  const revConflictLocal = structuredClone(curRev);
+  const flagged = await sync(
+    "flag_conflict",
+    "rates-hour-v1",
+    curA.version,
+    {
+      kind: "split_reveal",
+      slots: ["application"],
+      itemIds: [curRev.application.itemId],
+      local: revConflictLocal,
+      remote: curRev,
+    },
+    reqFlag,
+  );
+  assert.equal(flagged.dispute.status, "unresolved");
+  const thirdRead = await sync("read", "rates-hour-v1");
+  assert.equal(thirdRead.dispute.status, "unresolved");
+  await assert.rejects(
+    () => sync("save", "rates-hour-v1", thirdRead.version, curRev, reqAfterFlag),
+    /unresolved learning conflict/,
+  );
+  const cleared = await sync(
+    "resolve_conflict",
+    "rates-hour-v1",
+    thirdRead.version,
+    { resolution: "confirm_answer_first" },
+    reqResolve,
+  );
+  assert.equal(cleared.dispute ?? null, null);
+  assert.equal((await sync("read", "rates-hour-v1")).dispute ?? null, null);
+
   // 11) think-v1: legacy book without eventIds saved, then upgraded to stable eventIds across two devices
   await asRole(userA);
   let legacyBook = record(emptyBook(), "times25", [20818, "begin"]);

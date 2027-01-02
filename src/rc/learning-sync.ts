@@ -2,10 +2,15 @@
 // Kept separate from the active UI until Rafael completes integration review.
 // Preserves Daily Lap/Focus rc1_backups, owner isolation, immutability and guest copies.
 import {
+  deriveRatesEvidence,
+  deriveRatesView,
   resumeRatesSession,
+  type RatesDisputeInfo,
+  type RatesEvidence,
   type RatesPracticeSlot,
   type RatesSession,
   type RatesStage,
+  type RatesView,
 } from "../think/rates.ts";
 import { validateBook, type Book } from "../think/engine.ts";
 
@@ -18,12 +23,37 @@ export type ThinkSyncPayload = Book & {
   eventIds?: Record<string, string[]>;
 };
 
+export type LearningConflictKind =
+  | "split_reveal"
+  | "split_hint"
+  | "attempt_conflict"
+  | "history_conflict";
+
+export type LearningDisputeRecord = {
+  kind: LearningConflictKind;
+  slots: string[];
+  itemIds: string[];
+  local: RatesSession | ThinkSyncPayload;
+  remote: RatesSession | ThinkSyncPayload;
+  recordedAt?: string;
+  resolution?: string;
+  resolvedAt?: string;
+};
+
+export type LearningDisputeEnvelope = {
+  status: "unresolved";
+  slots: string[];
+  itemIds: string[];
+  records: LearningDisputeRecord[];
+};
+
 export type LearningEnvelope<T = RatesSession | ThinkSyncPayload> = {
   track_key: LearningTrackKey;
   schema_version: 1;
   version: string;
   updated: string;
   state: T;
+  dispute?: LearningDisputeEnvelope;
 };
 
 export type LearningSyncRpc = {
@@ -34,6 +64,24 @@ export type LearningSyncRpc = {
     track: LearningTrackKey,
     doc: T,
     expectedVersion: string | null,
+    requestId: string,
+  ) => Promise<LearningEnvelope<T>>;
+  flagConflict?: <T = RatesSession | ThinkSyncPayload>(
+    track: LearningTrackKey,
+    expectedVersion: string,
+    payload: {
+      kind: LearningConflictKind;
+      slots: string[];
+      itemIds: string[];
+      local: T;
+      remote: T;
+    },
+    requestId: string,
+  ) => Promise<LearningEnvelope<T>>;
+  resolveConflict?: <T = RatesSession | ThinkSyncPayload>(
+    track: LearningTrackKey,
+    expectedVersion: string,
+    payload: { resolution: "keep_quarantined" | "acknowledge_assisted" | "confirm_answer_first" },
     requestId: string,
   ) => Promise<LearningEnvelope<T>>;
 };
@@ -49,7 +97,16 @@ export type LearningSyncErrorCode =
 
 export type LearningMergeResult<T> =
   | { ok: true; merged: T; source: "equal" | "local" | "remote" | "combined" }
-  | { ok: false; code: "conflict" | "owner_mismatch" | "invalid"; reason: string; local: T; remote: T };
+  | {
+      ok: false;
+      code: "conflict" | "owner_mismatch" | "invalid";
+      conflictKind?: LearningConflictKind;
+      disputedSlots?: string[];
+      disputedItemIds?: string[];
+      reason: string;
+      local: T;
+      remote: T;
+    };
 
 export type GuestCopyResult =
   | { ok: true; accountCopy: RatesSession; guestOriginal: RatesSession }
@@ -69,6 +126,7 @@ export type LearningSyncMeta<T = RatesSession | ThinkSyncPayload> = {
   lastSyncedVersion: string | null;
   lastSyncedAt: string | null;
   pending: LearningPendingRequest<T> | null;
+  conflict?: LearningDisputeEnvelope | null;
 };
 
 export type LearningSyncMetaStore = {
@@ -93,15 +151,30 @@ export type LearningSaveOutcome<T> =
     };
 
 export type LearningRestoreOutcome<T> =
-  | { ok: true; action: "none"; state: T | null; version: string | null }
-  | { ok: true; action: "upload" | "download" | "combined"; state: T; version: string | null }
+  | { ok: true; action: "none"; state: T | null; version: string | null; dispute?: LearningDisputeEnvelope | null }
+  | {
+      ok: true;
+      action: "upload" | "download" | "combined";
+      state: T;
+      version: string | null;
+      dispute?: LearningDisputeEnvelope | null;
+      withheldEvidence?: RatesEvidence | null;
+      withheldView?: RatesView | null;
+    }
   | {
       ok: false;
       code: LearningSyncErrorCode;
+      conflictKind?: LearningConflictKind;
+      disputedSlots?: string[];
+      disputedItemIds?: string[];
+      status?: "unresolved";
       message: string;
       local: T | null;
       remote: T | null;
       remoteVersion: string | null;
+      serverFlagged?: boolean;
+      dispute?: LearningDisputeEnvelope | null;
+      withheldEvidence?: RatesEvidence | null;
     };
 
 const ACCOUNT_OWNER_RE = /^account:[A-Za-z0-9_-]{1,128}$/;
@@ -110,6 +183,7 @@ const EVENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const ALLOWED_THINK_KEYS = new Set(["times25", "times5", "times50", "times99"]);
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ENVELOPE_KEYS = "schema_version state track_key updated version";
+const ENVELOPE_KEYS_DISPUTED = "dispute schema_version state track_key updated version";
 const STAGE_RANK: Record<RatesStage, number> = {
   guess: 0,
   coach: 1,
@@ -310,6 +384,39 @@ export function validateTrackPayload<T>(
   return { ok: false, code: "validation", reason: "Unsupported learning track." };
 }
 
+function validateDisputeEnvelope(raw: unknown): LearningDisputeEnvelope | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.getPrototypeOf(raw) !== Object.prototype) {
+    return null;
+  }
+  const d = raw as Record<string, unknown>;
+  const keys = Object.keys(d).sort().join(" ");
+  if (keys !== "itemIds records slots status" || d.status !== "unresolved") return null;
+  if (!Array.isArray(d.slots) || !d.slots.every((x) => typeof x === "string")) return null;
+  if (!Array.isArray(d.itemIds) || !d.itemIds.every((x) => typeof x === "string")) return null;
+  if (!Array.isArray(d.records)) return null;
+  return {
+    status: "unresolved",
+    slots: [...d.slots],
+    itemIds: [...d.itemIds],
+    records: structuredClone(d.records) as LearningDisputeRecord[],
+  };
+}
+
+export function applyDisputeReadback(
+  state: RatesSession,
+  dispute: LearningDisputeEnvelope | RatesDisputeInfo | null | undefined,
+  atMs = state.lastAtMs,
+): { evidence: RatesEvidence; view: RatesView } {
+  const info: RatesDisputeInfo | null =
+    dispute && dispute.status === "unresolved"
+      ? { status: "unresolved", slots: [...dispute.slots], itemIds: [...dispute.itemIds] }
+      : null;
+  return {
+    evidence: deriveRatesEvidence(state, atMs, { dispute: info }),
+    view: deriveRatesView(state, atMs, { dispute: info }),
+  };
+}
+
 export function validateEnvelope<T>(
   raw: unknown,
   expectedTrack: LearningTrackKey,
@@ -320,7 +427,8 @@ export function validateEnvelope<T>(
   }
   const rec = raw as Record<string, unknown>;
   const keys = Object.keys(rec);
-  if (keys.some((k) => RESERVED_KEYS.has(k)) || keys.sort().join(" ") !== ENVELOPE_KEYS) {
+  const sorted = keys.sort().join(" ");
+  if (keys.some((k) => RESERVED_KEYS.has(k)) || (sorted !== ENVELOPE_KEYS && sorted !== ENVELOPE_KEYS_DISPUTED)) {
     return { ok: false, reason: "Envelope has missing or unexpected fields." };
   }
   if (rec.track_key !== expectedTrack) return { ok: false, reason: "Envelope track mismatch." };
@@ -330,6 +438,12 @@ export function validateEnvelope<T>(
   }
   if (typeof rec.updated !== "string" || !Number.isFinite(Date.parse(rec.updated))) {
     return { ok: false, reason: "Envelope updated timestamp is invalid." };
+  }
+  let dispute: LearningDisputeEnvelope | undefined;
+  if (sorted === ENVELOPE_KEYS_DISPUTED) {
+    const validatedDispute = validateDisputeEnvelope(rec.dispute);
+    if (!validatedDispute) return { ok: false, reason: "Envelope dispute object is invalid." };
+    dispute = validatedDispute;
   }
   const payload = validateTrackPayload<T>(expectedTrack, rec.state, expectedAccountOwner);
   if (!payload.ok) return { ok: false, reason: payload.reason };
@@ -341,6 +455,7 @@ export function validateEnvelope<T>(
       version: rec.version,
       updated: rec.updated,
       state: payload.value,
+      ...(dispute ? { dispute } : {}),
     },
   };
 }
@@ -390,19 +505,23 @@ export function rebindGuestRatesSession(
   return { ok: true, accountCopy: verifiedCopy.session, guestOriginal };
 }
 
+type MergeSlotResult =
+  | { ok: true; slot: RatesPracticeSlot }
+  | { ok: false; kind: LearningConflictKind };
+
 function mergeSlot(
   a: RatesPracticeSlot,
   b: RatesPracticeSlot,
-): RatesPracticeSlot | null {
-  if (a.itemId !== b.itemId) return null;
+): MergeSlotResult {
+  if (a.itemId !== b.itemId) return { ok: false, kind: "attempt_conflict" };
   if (a.openedAtMs !== null && b.openedAtMs !== null && (a.openedAtMs !== b.openedAtMs || a.openedDay !== b.openedDay)) {
-    return null;
+    return { ok: false, kind: "attempt_conflict" };
   }
   if (a.firstAttempt !== null && b.firstAttempt !== null && !same(a.firstAttempt, b.firstAttempt)) {
-    return null;
+    return { ok: false, kind: "attempt_conflict" };
   }
   if (a.retry !== null && b.retry !== null && !same(a.retry, b.retry)) {
-    return null;
+    return { ok: false, kind: "attempt_conflict" };
   }
   const openedAtMs = a.openedAtMs ?? b.openedAtMs;
   const openedDay = a.openedDay ?? b.openedDay;
@@ -410,15 +529,29 @@ function mergeSlot(
   const retry = a.retry ?? b.retry;
   const hintsUsed = Math.max(a.hintsUsed, b.hintsUsed) as 0 | 1 | 2;
   const revealed = a.revealed || b.revealed;
-  if (firstAttempt && firstAttempt.hintsUsed !== hintsUsed) return null;
+  // Symmetric split-reveal guard: an unanswered revealed branch and an answer
+  // claiming no prior reveal have uncertain chronology and must conflict.
+  if (
+    firstAttempt &&
+    !firstAttempt.revealedBeforeAnswer &&
+    ((a.revealed && !a.firstAttempt) || (b.revealed && !b.firstAttempt))
+  ) {
+    return { ok: false, kind: "split_reveal" };
+  }
+  if (firstAttempt && firstAttempt.hintsUsed !== hintsUsed) {
+    return { ok: false, kind: "split_hint" };
+  }
   return {
-    itemId: a.itemId,
-    openedDay,
-    openedAtMs,
-    hintsUsed,
-    revealed,
-    firstAttempt: firstAttempt ? structuredClone(firstAttempt) : null,
-    retry: retry ? structuredClone(retry) : null,
+    ok: true,
+    slot: {
+      itemId: a.itemId,
+      openedDay,
+      openedAtMs,
+      hintsUsed,
+      revealed,
+      firstAttempt: firstAttempt ? structuredClone(firstAttempt) : null,
+      retry: retry ? structuredClone(retry) : null,
+    },
   };
 }
 
@@ -478,17 +611,40 @@ export function mergeRatesSessions(
       remote,
     };
   }
-  const coach = mergeSlot(local.coach, remote.coach);
-  const application = mergeSlot(local.application, remote.application);
-  if (!coach || !application) {
+  const coachRes = mergeSlot(local.coach, remote.coach);
+  const appRes = mergeSlot(local.application, remote.application);
+  if (!coachRes.ok || !appRes.ok) {
+    const disputedSlots: string[] = [];
+    const disputedItemIds: string[] = [];
+    let conflictKind: LearningConflictKind = "attempt_conflict";
+    if (!coachRes.ok) {
+      conflictKind = coachRes.kind;
+      disputedSlots.push("coach");
+      disputedItemIds.push(local.coach.itemId);
+    }
+    if (!appRes.ok) {
+      if (appRes.kind === "split_reveal" || disputedSlots.length === 0) conflictKind = appRes.kind;
+      disputedSlots.push("application");
+      disputedItemIds.push(local.application.itemId);
+    }
     return {
       ok: false,
       code: "conflict",
-      reason: "Conflicting coach or application history; keeping both copies.",
+      conflictKind,
+      disputedSlots,
+      disputedItemIds: [...new Set(disputedItemIds)],
+      reason:
+        conflictKind === "split_reveal"
+          ? "Uncertain reveal/answer chronology; both copies preserved and credit withheld until resolved."
+          : conflictKind === "split_hint"
+            ? "Conflicting hint/answer chronology; both copies preserved and credit withheld until resolved."
+            : "Conflicting coach or application history; keeping both copies.",
       local,
       remote,
     };
   }
+  const coach = coachRes.slot;
+  const application = appRes.slot;
   const maxRev = Math.max(local.reviews.length, remote.reviews.length);
   const reviews: RatesPracticeSlot[] = [];
   for (let i = 0; i < maxRev; i++) {
@@ -498,16 +654,24 @@ export function mergeRatesSessions(
     else if (!b) reviews.push(structuredClone(a));
     else {
       const m = mergeSlot(a, b);
-      if (!m) {
+      if (!m.ok) {
         return {
           ok: false,
           code: "conflict",
-          reason: `Conflicting review slot ${i + 1}; keeping both copies.`,
+          conflictKind: m.kind,
+          disputedSlots: [`review:${a.itemId}`],
+          disputedItemIds: [a.itemId],
+          reason:
+            m.kind === "split_reveal"
+              ? `Uncertain reveal/answer chronology in review ${a.itemId}; both copies preserved and credit withheld until resolved.`
+              : m.kind === "split_hint"
+                ? `Conflicting hint/answer chronology in review ${a.itemId}; both copies preserved and credit withheld until resolved.`
+                : `Conflicting review slot ${i + 1}; keeping both copies.`,
           local,
           remote,
         };
       }
-      reviews.push(m);
+      reviews.push(m.slot);
     }
   }
   const localRank = local.reviews.length * 10 + STAGE_RANK[local.stage];
@@ -840,6 +1004,15 @@ export function createLearningSyncAdapter(options: {
       };
     }
     const meta = await loadMeta<T>(track);
+    if (meta.conflict?.status === "unresolved") {
+      return {
+        ok: false,
+        code: "conflict",
+        message: "Unresolved learning conflict; resolve before saving new progress.",
+        requestId: opts.requestId ?? "",
+        attempts: 0,
+      };
+    }
     const payloadHash = await hashPayload(validDoc.value);
 
     // Reuse pending request identity across interrupted restarts for the exact same payload.
@@ -916,12 +1089,51 @@ export function createLearningSyncAdapter(options: {
       };
     }
     const remoteEnv = remoteRes.envelope;
+    if (remoteEnv?.dispute?.status === "unresolved") {
+      const meta = await loadMeta<T>(track);
+      meta.lastSyncedVersion = remoteEnv.version;
+      meta.lastSyncedAt = remoteEnv.updated;
+      meta.pending = null;
+      meta.conflict = structuredClone(remoteEnv.dispute);
+      await saveMeta(meta);
+      const withheld =
+        track === "rates-hour-v1"
+          ? applyDisputeReadback(remoteEnv.state as RatesSession, remoteEnv.dispute)
+          : null;
+      if (localDoc !== null && !same(localDoc, remoteEnv.state)) {
+        return {
+          ok: false,
+          code: "conflict",
+          conflictKind: remoteEnv.dispute.records.at(-1)?.kind ?? "history_conflict",
+          disputedSlots: [...remoteEnv.dispute.slots],
+          disputedItemIds: [...remoteEnv.dispute.itemIds],
+          status: "unresolved",
+          message: "Unresolved learning conflict on server; both copies preserved until resolved.",
+          local: structuredClone(localDoc),
+          remote: remoteEnv.state,
+          remoteVersion: remoteEnv.version,
+          serverFlagged: true,
+          dispute: remoteEnv.dispute,
+          withheldEvidence: withheld?.evidence ?? null,
+        };
+      }
+      return {
+        ok: true,
+        action: "download",
+        state: remoteEnv.state,
+        version: remoteEnv.version,
+        dispute: remoteEnv.dispute,
+        withheldEvidence: withheld?.evidence ?? null,
+        withheldView: withheld?.view ?? null,
+      };
+    }
     if (localDoc === null) {
       if (!remoteEnv) return { ok: true, action: "none", state: null, version: null };
       const meta = await loadMeta<T>(track);
       meta.lastSyncedVersion = remoteEnv.version;
       meta.lastSyncedAt = remoteEnv.updated;
       meta.pending = null;
+      meta.conflict = null;
       await saveMeta(meta);
       return { ok: true, action: "download", state: remoteEnv.state, version: remoteEnv.version };
     }
@@ -950,13 +1162,69 @@ export function createLearningSyncAdapter(options: {
             remoteEnv.state as ThinkSyncPayload,
           ) as LearningMergeResult<T>);
     if (!merged.ok) {
+      const slots = merged.disputedSlots ?? [];
+      const itemIds = merged.disputedItemIds ?? [];
+      const kind: LearningConflictKind = merged.conflictKind ?? "attempt_conflict";
+      let serverFlagged = false;
+      let dispute: LearningDisputeEnvelope | null = null;
+      if (merged.code === "conflict") {
+        const record: LearningDisputeRecord = {
+          kind,
+          slots,
+          itemIds,
+          local: localValid.value,
+          remote: remoteEnv.state,
+        };
+        dispute = {
+          status: "unresolved",
+          slots,
+          itemIds,
+          records: [record],
+        };
+        const meta = await loadMeta<T>(track);
+        meta.lastSyncedVersion = remoteEnv.version;
+        meta.lastSyncedAt = remoteEnv.updated;
+        meta.conflict = structuredClone(dispute);
+        if (transport.flagConflict && slots.length > 0) {
+          try {
+            const rawFlagged = await transport.flagConflict<T>(
+              track,
+              remoteEnv.version,
+              { kind, slots, itemIds, local: localValid.value, remote: remoteEnv.state },
+              createSyncRequestId(),
+            );
+            const checked = validateEnvelope<T>(rawFlagged, track, owner);
+            if (checked.ok && checked.envelope.dispute?.status === "unresolved") {
+              serverFlagged = true;
+              dispute = checked.envelope.dispute;
+              meta.lastSyncedVersion = checked.envelope.version;
+              meta.lastSyncedAt = checked.envelope.updated;
+              meta.conflict = structuredClone(dispute);
+            }
+          } catch {
+            // Retain local quarantine even if server flag fails transiently.
+          }
+        }
+        await saveMeta(meta);
+      }
+      const withheld =
+        track === "rates-hour-v1" && dispute
+          ? applyDisputeReadback(remoteEnv.state as RatesSession, dispute)
+          : null;
       return {
         ok: false,
         code: merged.code === "owner_mismatch" ? "owner_mismatch" : merged.code === "invalid" ? "validation" : "conflict",
+        conflictKind: merged.conflictKind,
+        disputedSlots: slots,
+        disputedItemIds: itemIds,
+        status: dispute ? "unresolved" : undefined,
         message: merged.reason,
         local: localValid.value,
         remote: remoteEnv.state,
         remoteVersion: remoteEnv.version,
+        serverFlagged,
+        dispute,
+        withheldEvidence: withheld?.evidence ?? null,
       };
     }
     if (merged.source === "equal") {
@@ -978,12 +1246,31 @@ export function createLearningSyncAdapter(options: {
     return { ok: true, action: merged.source === "local" ? "upload" : "combined", state: merged.merged, version: remoteEnv.version };
   }
 
-  return {
+    return {
     owner,
     read,
     save,
     restore,
     loadMeta,
+    resolveConflict: async (
+      track: LearningTrackKey,
+      resolution: "keep_quarantined" | "acknowledge_assisted" | "confirm_answer_first",
+      expectedVersion?: string,
+    ) => {
+      const meta = await loadMeta(track);
+      const targetVersion = expectedVersion ?? meta.lastSyncedVersion;
+      if (!transport.resolveConflict || !targetVersion) {
+        return { ok: false as const, code: "conflict" as const, message: "No server resolution transport or version available." };
+      }
+      const raw = await transport.resolveConflict(track, targetVersion, { resolution }, createSyncRequestId());
+      const checked = validateEnvelope(raw, track, owner);
+      if (!checked.ok) return { ok: false as const, code: "invalid_ack" as const, message: checked.reason };
+      meta.lastSyncedVersion = checked.envelope.version;
+      meta.lastSyncedAt = checked.envelope.updated;
+      meta.conflict = checked.envelope.dispute ?? null;
+      await saveMeta(meta);
+      return { ok: true as const, envelope: checked.envelope };
+    },
     clearPending: async (track: LearningTrackKey) => {
       const meta = await loadMeta(track);
       meta.pending = null;

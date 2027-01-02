@@ -1,6 +1,8 @@
 # WitLap release and recovery guide
 
-## V5 RC3 private path
+## V5 RC4 private path (candidate; live staging remains RC3 until approved)
+
+> **Live staging status (`2027-01-02 IST`):** `witlap-staging` remains on RC3 `4f2e38ba-42ba-43da-8e5d-6ab18e468b94` (`5.0.0-rc.3`, `rc3-e758aff83a60-*`). RC4 (`5.0.0-rc.4`, `rc4-<sha12>-<shellDigest12>`, cache `witlap-stage-v5-rc4-<shellDigest>`) is **not deployed**. Preserve the RC3 rollback mapping below until RC4 receives separate approval and deployment capture.
 
 The private application lives at https://staging.witlap.tech/v5/. The fallback is https://witlap-staging.pusprajsharma314.workers.dev/v5/. Both must sit behind Cloudflare Access. Use one origin throughout a test. Each has its own cookies, verifier, browser storage and offline cache. The root application and V5 are different builds. The stable production origin is https://witlap.tech. Keep it on the approved release until a separate founder decision.
 

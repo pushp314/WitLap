@@ -48,13 +48,17 @@ assert.deepEqual(Object.keys(version).sort(), [
   "commit",
   "environment",
   "release",
+  "shellDigest",
 ]);
 assert.equal(version.environment, "staging");
-assert.equal(version.release, "5.0.0-rc.3");
+assert.equal(version.release, "5.0.0-rc.4");
 assert.match(version.commit, /^[0-9a-f]{40}$/);
+assert.match(version.shellDigest, /^[0-9a-f]{16}$/);
 assert.equal(version.builtAt, new Date(version.builtAt).toISOString());
 assert.ok(
-  version.buildId.startsWith("rc3-" + version.commit.slice(0, 12) + "-"),
+  version.buildId.startsWith(
+    "rc4-" + version.commit.slice(0, 12) + "-" + version.shellDigest.slice(0, 12),
+  ),
 );
 for (const hostname of [host, fallback]) {
   const origin = "https://" + hostname;
