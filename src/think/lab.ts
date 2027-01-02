@@ -196,7 +196,9 @@ export function createLab(h: Host) {
           !r.ok ||
           v.environment !== "staging" ||
           !/^([a-f0-9]{40})$/.test(v.commit) ||
-          !v.buildId.startsWith("rc3-" + v.commit.slice(0, 12) + "-")
+          !v.buildId.startsWith("rc4-" + v.commit.slice(0, 12) + "-") ||
+          !/^[a-f0-9]{16}$/.test(v.shellDigest) ||
+          !v.buildId.includes("-" + v.shellDigest.slice(0, 12))
         )
           throw Error();
         el.textContent =

@@ -26,7 +26,13 @@ export function hourLesson(h: Host) {
     owner = "",
     blocked = false,
     saving = false;
-  const view = () => store.session && deriveRatesView(store.session);
+  const view = () =>
+    store.session &&
+    deriveRatesView(
+      store.session,
+      Date.now(),
+      store.dispute ? { dispute: store.dispute } : undefined,
+    );
   async function load(db: IDBDatabase | undefined, id: string) {
     const current = (store = new RatesStore());
     owner = id;
@@ -37,24 +43,36 @@ export function hourLesson(h: Host) {
       if (current === store) blocked = true;
     }
   }
-  const warning = () =>
-    blocked
-      ? '<p role="alert">Couldn’t save or verify this lesson. Your saved copy is unchanged. Reload to check it.</p>' +
-        b("reload", "Reload saved copy")
-      : store.local
-        ? '<p role="status">This lesson lasts only in this tab.</p>'
+  const warning = () => {
+    const d = store.dispute;
+    const disputeNote =
+      d?.status === "unresolved"
+        ? '<p role="alert">Sync conflict paused. Disputed credit is withheld until resolved. Affected slots: ' +
+          esc(d.slots.join(", ") || "unknown") +
+          ". Both copies are preserved.</p>"
         : "";
+    return blocked
+      ? '<p role="alert">Couldn’t save or verify this lesson. Your saved copy is unchanged. Reload to check it.</p>' +
+          b("reload", "Reload saved copy") +
+          disputeNote
+      : disputeNote +
+          (store.local
+            ? '<p role="status">This lesson lasts only in this tab.</p>'
+            : "");
+  };
   const status = () => {
     const v = view();
     return blocked
       ? "unavailable"
       : !v
         ? "new"
-        : v.paused || v.stage !== "summary"
-          ? "resume"
-          : v.canStartReview
-            ? "due"
-            : "done";
+        : v.dispute?.status === "unresolved"
+          ? "disputed"
+          : v.paused || v.stage !== "summary"
+            ? "resume"
+            : v.canStartReview
+              ? "due"
+              : "done";
   };
   function evidence(v: RatesView) {
     const e = v.evidence!;
@@ -65,17 +83,20 @@ export function hourLesson(h: Host) {
       a.declaredGuess ? "marked as a guess" : "",
       a.exposureStatus === "repeat" ? "already seen" : "",
       a.exposureStatus === "unknown" ? "prior history unknown" : "",
+      a.disputed ? "disputed — credit withheld" : "",
     ]
       .filter(Boolean)
       .join(", ");
     const first = !a.attempted
       ? "Not tried yet"
-      : a.independentEligible
-        ? a.independentSuccess
-          ? "Correct on your own"
-          : "Missed on your own"
-        : (a.firstCorrect ? "Correct" : "Missed") +
-          (support ? ", " + support : ", practice only");
+      : a.disputed
+        ? "Disputed — credit withheld until resolved"
+        : a.independentEligible
+          ? a.independentSuccess
+            ? "Correct on your own"
+            : "Missed on your own"
+          : (a.firstCorrect ? "Correct" : "Missed") +
+            (support ? ", " + support : ", practice only");
     const excl = [
       r.assistedAttempts ? r.assistedAttempts + " with help" : "",
       r.declaredGuessAttempts ? r.declaredGuessAttempts + " guessed" : "",
@@ -83,6 +104,7 @@ export function hourLesson(h: Host) {
       r.unknownExposureAttempts
         ? r.unknownExposureAttempts + " prior history unknown"
         : "",
+      r.disputedAttempts ? r.disputedAttempts + " disputed" : "",
     ].filter(Boolean);
     const recallText = r.totalAttempts
       ? (r.independentAttempts
@@ -93,26 +115,54 @@ export function hourLesson(h: Host) {
           : "No independent answers") +
         (excl.length ? " · " + excl.join(", ") : "")
       : "None yet";
+    const priorUnknown = store.session?.exposure.status === "unknown";
+    const hasStartReview = v.availableActions.includes("start_review");
+    const hasStartPractice = v.availableActions.includes("start_practice_review");
     const nextLine =
-      v.reviewAvailability === "paused"
-        ? "Lesson paused." +
-          (v.freshReviewsRemaining
-            ? v.due?.calendarDayReady
-              ? " Resume to try a new problem."
-              : " Next check · " + esc(v.due?.dueDateIst) + " (India time)."
-            : "")
-        : v.reviewAvailability === "fresh_available"
-          ? "A new problem is ready."
-          : v.reviewAvailability === "not_due"
-            ? "Next check · " + esc(v.due?.dueDateIst) + " (India time)"
-            : v.reviewAvailability === "unknown_exposure"
-              ? "Prior history is unknown, so no check counts as new. Voluntary practice stays available."
-              : v.reviewAvailability === "exhausted"
-                ? "You’ve tried every fresh check in this preview." +
-                  (v.canStartPracticeReview
-                    ? " Voluntary repeat practice is available."
-                    : "")
-                : "Next check updates once this step finishes.";
+      v.reviewAvailability === "unresolved_conflict"
+        ? "Sync conflict paused. Disputed credit is withheld from score, streak, recall and scheduling until resolved."
+        : v.reviewAvailability === "paused"
+          ? "Lesson paused." +
+            (v.freshReviewsRemaining && !priorUnknown
+              ? v.due?.calendarDayReady
+                ? " Resume to check what’s ready."
+                : v.due?.dueDateIst
+                  ? " Next check · " + esc(v.due.dueDateIst) + " (India time)."
+                  : ""
+              : priorUnknown && v.due?.dueDateIst && !v.due.calendarDayReady
+                ? " Prior history is unknown. Next practice check · " +
+                  esc(v.due.dueDateIst) +
+                  " (India time)."
+                : priorUnknown
+                  ? " Prior history is unknown; resume to check practice options."
+                  : "")
+          : v.reviewAvailability === "fresh_available"
+            ? hasStartReview
+              ? "A new problem is ready."
+              : hasStartPractice
+                ? "Voluntary practice is ready."
+                : "No check is open right now."
+            : v.reviewAvailability === "not_due"
+              ? "Next check · " + esc(v.due?.dueDateIst) + " (India time)"
+              : v.reviewAvailability === "unknown_exposure"
+                ? "Prior history is unknown, so no check counts as new." +
+                  (hasStartPractice
+                    ? " Voluntary practice is ready."
+                    : v.due && !v.due.calendarDayReady && v.due.dueDateIst
+                      ? " Next practice check · " +
+                        esc(v.due.dueDateIst) +
+                        " (India time)."
+                      : " No more practice checks remain in this preview.")
+                : v.reviewAvailability === "exhausted"
+                  ? "You’ve tried every fresh check in this preview." +
+                    (hasStartPractice
+                      ? " Voluntary repeat practice is ready."
+                      : v.due && !v.due.calendarDayReady && v.due.dueDateIst
+                        ? " Next repeat practice · " +
+                          esc(v.due.dueDateIst) +
+                          " (India time)."
+                        : "")
+                  : "Next check updates once this step finishes.";
     return (
       '<dl class="hour-proof"><div><dt>Cart</dt><dd>Guided practice</dd></div><div><dt>Water tank</dt><dd>' +
       first +
@@ -136,11 +186,13 @@ export function hourLesson(h: Host) {
       "hour:open",
       s === "new"
         ? "Scale to one hour · Try with Pip"
-        : s === "resume"
-          ? "Resume · Scale to one hour"
-          : s === "due"
-            ? "Review · Scale to one hour"
-            : "Scale to one hour · See results",
+        : s === "disputed"
+          ? "Scale to one hour · Conflict paused"
+          : s === "resume"
+            ? "Resume · Scale to one hour"
+            : s === "due"
+              ? "Review · Scale to one hour"
+              : "Scale to one hour · See results",
       "list",
     );
   }
@@ -235,25 +287,35 @@ export function hourLesson(h: Host) {
       a = v.firstAttempt,
       isCoach = p?.role === "coach",
       solved = v.solution;
+    const isRepeatApp =
+      p?.role === "application" && v.activeExposure === "repeat";
+    const isUnknownApp =
+      p?.role === "application" && v.activeExposure === "unknown";
     const isRepeatReview =
-      p?.role === "review" && v.accessibleLabel.startsWith("Repeat");
+      p?.role === "review" && v.activeReviewKind === "repeat";
     const isUnknownReview =
-      p?.role === "review" &&
-      v.accessibleLabel.startsWith("Practice review (prior exposure unknown)");
+      p?.role === "review" && v.activeReviewKind === "unknown";
+    const can = (op: RatesAction["type"]) => v.availableActions.includes(op);
     const tag =
-      v.stage === "guess"
-        ? "01 · Predict"
-        : isCoach
-          ? "02 · Build an hour"
-          : p?.role === "application"
-            ? "03 · Your turn"
-            : p
-              ? isRepeatReview
-                ? "Practice · Repeat"
-                : isUnknownReview
-                  ? "Practice · History unknown"
-                  : "Recall · New problem"
-              : "Your evidence";
+      v.dispute?.status === "unresolved"
+        ? "Conflict paused"
+        : v.stage === "guess"
+          ? "01 · Predict"
+          : isCoach
+            ? "02 · Build an hour"
+            : p?.role === "application"
+              ? isRepeatApp
+                ? "03 · Repeat practice"
+                : isUnknownApp
+                  ? "03 · Practice (history unknown)"
+                  : "03 · Your turn"
+              : p
+                ? isRepeatReview
+                  ? "Practice · Repeat"
+                  : isUnknownReview
+                    ? "Practice · History unknown"
+                    : "Recall · New problem"
+                : "Your evidence";
     const top =
       '<div class="spread"><div class="tag">' +
       tag +
@@ -264,15 +326,22 @@ export function hourLesson(h: Host) {
     if (!p)
       return (
         top +
-        '<h1>Scale to one hour</h1><section class="panel">' +
+        '<h1>Scale to one hour</h1><section class="panel" aria-label="' +
+        esc(v.accessibleLabel) +
+        '">' +
         evidence(v) +
         "<small>Only first tries without hints, reveals, guesses or repeat exposure count as independent. Results stay on this device.</small>" +
-        (v.paused
+        (can("resume")
           ? b("hour:resume", "Resume lesson", "cta")
-          : v.canStartReview
+          : can("start_review")
             ? b("hour:review", "Try a new problem", "cta")
-            : v.canStartPracticeReview
-              ? b("hour:practice", "Practise a repeat (unscored)")
+            : can("start_practice_review")
+              ? b(
+                  "hour:practice",
+                  v.reviewAvailability === "unknown_exposure"
+                    ? "Practice check (unscored)"
+                    : "Practise a repeat (unscored)",
+                )
               : "") +
         b("hour:exit", "Finish here") +
         "</section>"
@@ -318,7 +387,11 @@ export function hourLesson(h: Host) {
       : isCoach
         ? "Build one hour."
         : p.role === "application"
-          ? "A change of scene."
+          ? isRepeatApp
+            ? "Repeat practice."
+            : isUnknownApp
+              ? "Practice check (history unknown)."
+              : "A change of scene."
           : isRepeatReview
             ? "Voluntary repeat practice."
             : isUnknownReview
@@ -394,29 +467,31 @@ export function hourLesson(h: Host) {
       ? '<details class="paper"><summary>Work it out on paper</summary><p>Draw six equal boxes. Share 60 km across them. Circle the boxes for one hour. What stays the same in each box?</p><small>Keep your notes on paper. Only submit the total.</small></details>'
       : "";
     const form =
-      !a || missed
+      can("submit_answer") || can("retry")
         ? '<form id="hour-answer"><label for="hour-value">' +
-          (missed ? "Try again" : "Your answer") +
+          (can("retry") ? "Try again" : "Your answer") +
           " · " +
           esc(p.inputUnit) +
           '</label><input id="hour-value" name="value" required inputmode="numeric" pattern="[0-9]{1,6}" maxlength="6" autocomplete="off" placeholder="Whole number">' +
-          (!a
+          (can("submit_answer")
             ? '<label class="guess"><input type="checkbox" name="guess"> I’m guessing</label>'
             : "") +
           '<button class="cta">' +
-          (missed ? "Check retry" : "Check answer") +
+          (can("retry") ? "Check retry" : "Check answer") +
           "</button></form>"
         : "";
     const tools =
-      (!a && v.helpLevel < 2 && !solved
+      (can("hint")
         ? b("hour:hint", v.helpLevel ? "Another hint" : "Ask Pip for a hint")
         : "") +
-      (!solved ? b("hour:reveal", "Show worked answer", "quiet") : "");
+      (can("reveal") ? b("hour:reveal", "Show worked answer", "quiet") : "");
     return (
       top +
       "<h1>" +
       title +
-      '</h1><div class="hour-layout"><section class="task"><p>' +
+      '</h1><div class="hour-layout"><section class="task" aria-label="' +
+      esc(v.accessibleLabel) +
+      '"><p>' +
       esc(
         p.context.replace(/^Synthetic example: (.)/, (_, x) => x.toUpperCase()),
       ) +
@@ -441,7 +516,7 @@ export function hourLesson(h: Host) {
             : "Try mentally or on paper. Hints, reveals and guesses count as practice only.") +
           "</small>"
         : "") +
-      (a
+      (can("continue")
         ? b(
             "hour:next",
             isCoach ? "Try a different problem" : "See my results",
@@ -477,11 +552,15 @@ export function hourLesson(h: Host) {
     }
     const opening = op === "open" || op === "repair",
       current = store.session;
+    if (store.dispute?.status === "unresolved" && !opening) {
+      h.out("Sync conflict paused. Disputed credit is withheld until resolved.");
+      return;
+    }
     if (!opening && (!h.active() || !current)) return;
     const source = op === "repair" && lap ? offer(lap) : null;
     if (op === "repair" && !source) return;
     const atMs = Date.now();
-    if (opening && current && !current.paused && status() !== "due") {
+    if (opening && current && (!current.paused && status() !== "due" || status() === "disputed")) {
       h.enter();
       return;
     }

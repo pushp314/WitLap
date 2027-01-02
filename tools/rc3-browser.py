@@ -126,7 +126,7 @@ with sync_playwright() as w:
         shot("lab", True)
         go("page:3")
         p.get_by_text("About WitLap", exact=True).click()
-        expect(p.locator("#build")).to_contain_text("5.0.0-rc.3")
+        expect(p.locator("#build")).to_contain_text("5.0.0-rc.4")
         p.get_by_text("Data, privacy & help", exact=True).click()
         with p.expect_download() as dl:
             go("lab:export")

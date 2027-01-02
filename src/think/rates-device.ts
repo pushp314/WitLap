@@ -8,6 +8,7 @@ import {
   resumeRatesSession,
   type CreateRatesSessionInput,
   type RatesActionResult,
+  type RatesDisputeInfo,
   type RatesSession,
 } from "./rates.ts";
 
@@ -19,6 +20,7 @@ const ITEM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const RECORD_KEYS_LEGACY = "owner revision schema session";
 const RECORD_KEYS = "exposureKnown exposureLedger owner revision schema session";
+const RECORD_KEYS_DISPUTED = "dispute exposureKnown exposureLedger owner revision schema session";
 
 export type RatesStoreRecord = {
   schema: typeof RATES_STORE_SCHEMA;
@@ -27,7 +29,18 @@ export type RatesStoreRecord = {
   session: RatesSession | null;
   exposureKnown: boolean;
   exposureLedger: string[];
+  dispute?: RatesDisputeInfo | null;
 };
+
+export type RatesConflictKind =
+  | "split_reveal"
+  | "split_hint"
+  | "attempt_conflict"
+  | "stale"
+  | "corrupt"
+  | "owner_mismatch"
+  | "exposure_conflict"
+  | "history_conflict";
 
 export type RatesConflictReason =
   | "stale"
@@ -38,6 +51,9 @@ export type RatesConflictReason =
 
 export type RatesConflictDetail = {
   reason: RatesConflictReason;
+  conflictKind?: RatesConflictKind;
+  disputedSlots?: string[];
+  disputedItemIds?: string[];
   owner: string;
   localRevision: number;
   storedRevision: number | null;
@@ -99,7 +115,8 @@ function validateRecord(
   const keys = Object.keys(raw);
   if (keys.some((k) => RESERVED_KEYS.has(k))) return { ok: false, reason: "corrupt" };
   const sorted = keys.sort().join(" ");
-  const isCurrent = sorted === RECORD_KEYS;
+  const isDisputed = sorted === RECORD_KEYS_DISPUTED;
+  const isCurrent = sorted === RECORD_KEYS || isDisputed;
   const isLegacy = sorted === RECORD_KEYS_LEGACY;
   if (!isCurrent && !isLegacy) return { ok: false, reason: "corrupt" };
   const rec = raw as Record<string, unknown>;
@@ -111,12 +128,32 @@ function validateRecord(
 
   let exposureKnown = true;
   let exposureLedger: string[] = [];
+  let dispute: RatesDisputeInfo | null = null;
   if (isCurrent) {
     if (typeof rec.exposureKnown !== "boolean") return { ok: false, reason: "corrupt" };
     const ledger = normalizeLedger(rec.exposureLedger);
     if (!ledger) return { ok: false, reason: "corrupt" };
     exposureKnown = rec.exposureKnown;
     exposureLedger = ledger;
+  }
+  if (isDisputed && rec.dispute !== null) {
+    const d = rec.dispute as Record<string, unknown>;
+    if (
+      !d ||
+      typeof d !== "object" ||
+      Array.isArray(d) ||
+      d.status !== "unresolved" ||
+      !Array.isArray(d.slots) ||
+      !Array.isArray(d.itemIds)
+    ) {
+      return { ok: false, reason: "corrupt" };
+    }
+    dispute = {
+      status: "unresolved",
+      slots: d.slots.filter((x): x is string => typeof x === "string"),
+      itemIds: d.itemIds.filter((x): x is string => typeof x === "string"),
+      ...(Array.isArray(d.kinds) ? { kinds: d.kinds.filter((x): x is string => typeof x === "string") } : {}),
+    };
   }
 
   if (rec.session === null) {
@@ -129,6 +166,7 @@ function validateRecord(
         session: null,
         exposureKnown,
         exposureLedger,
+        ...(dispute ? { dispute } : {}),
       },
     };
   }
@@ -150,6 +188,7 @@ function validateRecord(
       session: resumed.session,
       exposureKnown,
       exposureLedger: merged,
+      ...(dispute ? { dispute } : {}),
     },
   };
 }
@@ -167,10 +206,64 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+export function classifySlotConflict(
+  prev: RatesSession["coach"],
+  next: RatesSession["coach"],
+): "split_reveal" | "split_hint" | "attempt_conflict" | null {
+  if (prev.itemId !== next.itemId) return "attempt_conflict";
+  const prevUnrevealedAns = Boolean(prev.firstAttempt && !prev.firstAttempt.revealedBeforeAnswer);
+  const nextUnrevealedAns = Boolean(next.firstAttempt && !next.firstAttempt.revealedBeforeAnswer);
+  if (
+    (prev.revealed && !prev.firstAttempt && nextUnrevealedAns) ||
+    (next.revealed && !next.firstAttempt && prevUnrevealedAns)
+  ) {
+    return "split_reveal";
+  }
+  if (
+    (!prev.firstAttempt && next.firstAttempt && next.firstAttempt.hintsUsed < prev.hintsUsed) ||
+    (!next.firstAttempt && prev.firstAttempt && prev.firstAttempt.hintsUsed < next.hintsUsed)
+  ) {
+    return "split_hint";
+  }
+  if (prev.firstAttempt !== null && next.firstAttempt !== null && !sameJson(prev.firstAttempt, next.firstAttempt)) {
+    return "attempt_conflict";
+  }
+  return null;
+}
+
+function inspectSessionConflict(
+  prev: RatesSession | null,
+  next: RatesSession,
+): { conflictKind?: RatesConflictKind; disputedSlots?: string[]; disputedItemIds?: string[] } {
+  if (!prev || prev.sessionId !== next.sessionId) return {};
+  const pairs: [string, RatesSession["coach"], RatesSession["coach"]][] = [
+    ["coach", prev.coach, next.coach],
+    ["application", prev.application, next.application],
+  ];
+  const n = Math.min(prev.reviews.length, next.reviews.length);
+  for (let i = 0; i < n; i++) {
+    pairs.push([`review:${prev.reviews[i].itemId}`, prev.reviews[i], next.reviews[i]]);
+  }
+  const slots: string[] = [];
+  const itemIds: string[] = [];
+  let kind: RatesConflictKind | undefined;
+  for (const [label, a, b] of pairs) {
+    const k = classifySlotConflict(a, b);
+    if (k) {
+      if (!kind || k === "split_reveal") kind = k;
+      slots.push(label);
+      itemIds.push(a.itemId);
+    }
+  }
+  return kind ? { conflictKind: kind, disputedSlots: slots, disputedItemIds: [...new Set(itemIds)] } : {};
+}
+
 function checkSlotMonotonic(prev: RatesSession["coach"], next: RatesSession["coach"]): boolean {
   if (prev.itemId !== next.itemId) return false;
   if (prev.openedAtMs !== null && (next.openedAtMs !== prev.openedAtMs || next.openedDay !== prev.openedDay)) return false;
   if (next.hintsUsed < prev.hintsUsed || (prev.revealed && !next.revealed)) return false;
+  if (prev.revealed && !prev.firstAttempt && next.firstAttempt && !next.firstAttempt.revealedBeforeAnswer) return false;
+  if (!prev.firstAttempt && next.firstAttempt && next.firstAttempt.hintsUsed < prev.hintsUsed) return false;
   if (prev.firstAttempt !== null && !sameJson(prev.firstAttempt, next.firstAttempt)) return false;
   if (prev.retry !== null && !sameJson(prev.retry, next.retry)) return false;
   return true;
@@ -204,6 +297,7 @@ export class RatesStore {
   local = false;
   exposureKnown = true;
   exposureLedger: string[] = [];
+  dispute: RatesDisputeInfo | null = null;
   private db?: IDBDatabase;
   private owner = "";
   private key = "";
@@ -223,6 +317,7 @@ export class RatesStore {
     this.local = !db;
     this.exposureKnown = true;
     this.exposureLedger = [];
+    this.dispute = null;
     this.lastConflict = null;
     if (!db) return { revision: 0, session: null };
     const latest = await this.readSlot(db, key, owner);
@@ -242,10 +337,41 @@ export class RatesStore {
     this.session = latest.record.session ? structuredClone(latest.record.session) : null;
     this.exposureKnown = latest.record.exposureKnown;
     this.exposureLedger = [...latest.record.exposureLedger];
+    this.dispute = latest.record.dispute ? structuredClone(latest.record.dispute) : null;
     return {
       revision: this.revision,
       session: this.session ? structuredClone(this.session) : null,
     };
+  }
+
+  async quarantine(dispute: RatesDisputeInfo): Promise<void> {
+    if (!this.owner || !this.key) throw Error("RatesStore must be opened first");
+    const next: RatesDisputeInfo = {
+      status: "unresolved",
+      slots: [...new Set(dispute.slots)],
+      itemIds: [...new Set(dispute.itemIds)],
+      ...(dispute.kinds ? { kinds: [...new Set(dispute.kinds)] } : {}),
+    };
+    const rec: RatesStoreRecord = {
+      schema: RATES_STORE_SCHEMA,
+      owner: this.owner,
+      revision: this.revision + 1,
+      session: this.session ? structuredClone(this.session) : null,
+      exposureKnown: this.exposureKnown,
+      exposureLedger: [...this.exposureLedger],
+      dispute: next,
+    };
+    if (this.db) {
+      const db = this.db, key = this.key;
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("slots", "readwrite");
+        tx.objectStore("slots").put(rec, key);
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? new Error("Transaction aborted"));
+      });
+    }
+    this.revision = rec.revision;
+    this.dispute = next;
   }
 
   exposureSnapshot(): { known: boolean; itemIds: string[] } {
@@ -391,9 +517,25 @@ export class RatesStore {
             tx.abort();
             return;
           }
+          if (parsed.record.dispute?.status === "unresolved") {
+            conflict = {
+              reason: "history_conflict",
+              conflictKind: "history_conflict",
+              disputedSlots: [...parsed.record.dispute.slots],
+              disputedItemIds: [...parsed.record.dispute.itemIds],
+              owner,
+              localRevision: expectedRevision,
+              storedRevision: parsed.record.revision,
+              local: structuredClone(candidate),
+              stored: parsed.record.session ? structuredClone(parsed.record.session) : null,
+            };
+            tx.abort();
+            return;
+          }
           if (parsed.record.revision !== expectedRevision) {
             conflict = {
               reason: "stale",
+              ...inspectSessionConflict(parsed.record.session, candidate),
               owner,
               localRevision: expectedRevision,
               storedRevision: parsed.record.revision,
@@ -418,6 +560,7 @@ export class RatesStore {
           if (!checkSameSessionMonotonic(parsed.record.session, candidate)) {
             conflict = {
               reason: "history_conflict",
+              ...inspectSessionConflict(parsed.record.session, candidate),
               owner,
               localRevision: expectedRevision,
               storedRevision: parsed.record.revision,
@@ -461,9 +604,26 @@ export class RatesStore {
         throw err;
       });
     } else {
+      if (this.dispute?.status === "unresolved") {
+        const detail: RatesConflictDetail = {
+          reason: "history_conflict",
+          conflictKind: "history_conflict",
+          disputedSlots: [...this.dispute.slots],
+          disputedItemIds: [...this.dispute.itemIds],
+          owner,
+          localRevision: expectedRevision,
+          storedRevision: this.revision,
+          local: structuredClone(candidate),
+          stored: this.session ? structuredClone(this.session) : null,
+        };
+        this.locked = true;
+        this.lastConflict = detail;
+        throw new RatesConflictError(detail);
+      }
       if (expectedRevision !== this.revision) {
         const detail: RatesConflictDetail = {
           reason: "stale",
+          ...inspectSessionConflict(this.session, candidate),
           owner,
           localRevision: expectedRevision,
           storedRevision: this.revision,
@@ -493,6 +653,7 @@ export class RatesStore {
       if (!checkSameSessionMonotonic(this.session, candidate)) {
         const detail: RatesConflictDetail = {
           reason: "history_conflict",
+          ...inspectSessionConflict(this.session, candidate),
           owner,
           localRevision: expectedRevision,
           storedRevision: this.revision,

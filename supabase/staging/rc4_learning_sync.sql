@@ -12,6 +12,9 @@ create table witlap_private.learning_backups (
   last_request_hash text check (last_request_hash is null or last_request_hash ~ '^[a-f0-9]{64}$'),
   updated timestamptz not null default clock_timestamp(),
   state jsonb not null,
+  conflict_status text not null default 'none' check (conflict_status in ('none', 'unresolved')),
+  disputed_slots jsonb not null default '[]'::jsonb,
+  conflict_records jsonb not null default '[]'::jsonb,
   primary key (owner, track_key)
 );
 
@@ -661,6 +664,19 @@ begin
         if (old_slot ->> 'revealed')::boolean and not (new_slot ->> 'revealed')::boolean then
           raise exception 'reveal regression';
         end if;
+        if (old_slot ->> 'revealed')::boolean
+          and old_slot -> 'firstAttempt' = 'null'::jsonb
+          and new_slot -> 'firstAttempt' <> 'null'::jsonb
+          and not (new_slot -> 'firstAttempt' ->> 'revealedBeforeAnswer')::boolean
+        then
+          raise exception 'reveal before answer conflict';
+        end if;
+        if old_slot -> 'firstAttempt' = 'null'::jsonb
+          and new_slot -> 'firstAttempt' <> 'null'::jsonb
+          and (new_slot -> 'firstAttempt' ->> 'hintsUsed')::int < (old_slot ->> 'hintsUsed')::int
+        then
+          raise exception 'hint before answer conflict';
+        end if;
         if old_slot -> 'firstAttempt' <> 'null'::jsonb
           and new_slot -> 'firstAttempt' is distinct from old_slot -> 'firstAttempt'
         then raise exception 'first attempt conflict'; end if;
@@ -685,6 +701,19 @@ begin
         end if;
         if (old_slot ->> 'revealed')::boolean and not (new_slot ->> 'revealed')::boolean then
           raise exception 'review reveal regression';
+        end if;
+        if (old_slot ->> 'revealed')::boolean
+          and old_slot -> 'firstAttempt' = 'null'::jsonb
+          and new_slot -> 'firstAttempt' <> 'null'::jsonb
+          and not (new_slot -> 'firstAttempt' ->> 'revealedBeforeAnswer')::boolean
+        then
+          raise exception 'reveal before answer conflict';
+        end if;
+        if old_slot -> 'firstAttempt' = 'null'::jsonb
+          and new_slot -> 'firstAttempt' <> 'null'::jsonb
+          and (new_slot -> 'firstAttempt' ->> 'hintsUsed')::int < (old_slot ->> 'hintsUsed')::int
+        then
+          raise exception 'hint before answer conflict';
         end if;
         if old_slot -> 'firstAttempt' <> 'null'::jsonb
           and new_slot -> 'firstAttempt' is distinct from old_slot -> 'firstAttempt'
@@ -718,6 +747,14 @@ begin
           end loop;
         end if;
       end loop;
+    end if;
+
+    if jsonb_typeof(new.conflict_records) <> 'array'
+      or jsonb_typeof(old.conflict_records) <> 'array'
+      or jsonb_array_length(new.conflict_records) < jsonb_array_length(old.conflict_records)
+      or octet_length(new.conflict_records::text) > 131072
+    then
+      raise exception 'conflict audit shrink';
     end if;
 
     new.version := gen_random_uuid();
@@ -754,6 +791,11 @@ declare
   uid uuid := auth.uid();
   row_data witlap_private.learning_backups%rowtype;
   req_hash text;
+  merged_slots jsonb;
+  merged_items jsonb;
+  out_env jsonb;
+  entry jsonb;
+  resolution text;
 begin
   perform set_config('response.headers', '[{"Cache-Control":"private, no-store"}]', true);
   if uid is null then
@@ -768,7 +810,21 @@ begin
       from witlap_private.learning_backups
       where owner = uid and track_key = track;
     if not found then return null; end if;
-    return to_jsonb(row_data) - 'owner' - 'last_request_id' - 'last_request_hash';
+    out_env := to_jsonb(row_data) - 'owner' - 'last_request_id' - 'last_request_hash' - 'conflict_status' - 'disputed_slots' - 'conflict_records';
+    if row_data.conflict_status = 'unresolved' then
+      select coalesce(jsonb_agg(distinct item), '[]'::jsonb) into merged_items
+        from jsonb_array_elements(row_data.conflict_records) r,
+             jsonb_array_elements_text(coalesce(r -> 'itemIds', '[]'::jsonb)) item;
+      out_env := out_env || jsonb_build_object(
+        'dispute', jsonb_build_object(
+          'status', row_data.conflict_status,
+          'slots', row_data.disputed_slots,
+          'itemIds', merged_items,
+          'records', row_data.conflict_records
+        )
+      );
+    end if;
+    return out_env;
   end if;
 
   if op = 'save' and doc is not null then
@@ -780,9 +836,27 @@ begin
 
     if found and request_id is not null and row_data.last_request_id = request_id then
       if row_data.last_request_hash = req_hash and row_data.state = doc then
-        return to_jsonb(row_data) - 'owner' - 'last_request_id' - 'last_request_hash';
+        out_env := to_jsonb(row_data) - 'owner' - 'last_request_id' - 'last_request_hash' - 'conflict_status' - 'disputed_slots' - 'conflict_records';
+        if row_data.conflict_status = 'unresolved' then
+          select coalesce(jsonb_agg(distinct item), '[]'::jsonb) into merged_items
+            from jsonb_array_elements(row_data.conflict_records) r,
+                 jsonb_array_elements_text(coalesce(r -> 'itemIds', '[]'::jsonb)) item;
+          out_env := out_env || jsonb_build_object(
+            'dispute', jsonb_build_object(
+              'status', row_data.conflict_status,
+              'slots', row_data.disputed_slots,
+              'itemIds', merged_items,
+              'records', row_data.conflict_records
+            )
+          );
+        end if;
+        return out_env;
       end if;
       raise sqlstate 'PT409' using message = 'request id conflict';
+    end if;
+
+    if found and row_data.conflict_status = 'unresolved' then
+      raise sqlstate 'PT409' using message = 'unresolved learning conflict';
     end if;
 
     if not found and expected is null then
@@ -805,7 +879,124 @@ begin
       raise sqlstate 'PT409' using message = 'learning backup conflict';
     end if;
 
-    return to_jsonb(row_data) - 'owner' - 'last_request_id' - 'last_request_hash';
+    return to_jsonb(row_data) - 'owner' - 'last_request_id' - 'last_request_hash' - 'conflict_status' - 'disputed_slots' - 'conflict_records';
+  end if;
+
+  if op = 'flag_conflict' and expected is not null and doc is not null then
+    req_hash := encode(sha256(convert_to(doc::text, 'UTF8')), 'hex');
+    if jsonb_typeof(doc) <> 'object'
+      or doc - array['kind','slots','itemIds','local','remote']::text[] <> '{}'::jsonb
+      or jsonb_array_length(coalesce((select jsonb_agg(k) from jsonb_object_keys(doc) k), '[]'::jsonb)) <> 5
+      or (doc ->> 'kind') not in ('split_reveal','split_hint','attempt_conflict','history_conflict')
+      or jsonb_typeof(doc -> 'slots') <> 'array'
+      or jsonb_array_length(doc -> 'slots') = 0
+      or exists (select 1 from jsonb_array_elements(doc -> 'slots') x where jsonb_typeof(x) <> 'string')
+      or jsonb_typeof(doc -> 'itemIds') <> 'array'
+      or exists (select 1 from jsonb_array_elements(doc -> 'itemIds') x where jsonb_typeof(x) <> 'string')
+    then
+      raise exception 'invalid conflict payload';
+    end if;
+    if track = 'rates-hour-v1' and not witlap_private.learning_validate_rates_state(uid, doc -> 'local') then
+      raise exception 'invalid rates learning state';
+    elsif track = 'think-v1' and not witlap_private.learning_validate_think_state(doc -> 'local') then
+      raise exception 'invalid think learning state';
+    end if;
+
+    select * into row_data
+      from witlap_private.learning_backups
+      where owner = uid and track_key = track
+      for update;
+    if not found then raise sqlstate 'PT409' using message = 'learning backup conflict'; end if;
+    if request_id is not null and row_data.last_request_id = request_id then
+      if row_data.last_request_hash <> req_hash then
+        raise sqlstate 'PT409' using message = 'request id conflict';
+      end if;
+    elsif row_data.version <> expected then
+      raise sqlstate 'PT409' using message = 'learning backup conflict';
+    else
+      if (doc -> 'remote') is distinct from row_data.state then
+        raise sqlstate 'PT409' using message = 'learning backup conflict';
+      end if;
+      select coalesce(jsonb_agg(distinct s), '[]'::jsonb) into merged_slots
+        from jsonb_array_elements_text(row_data.disputed_slots || (doc -> 'slots')) s;
+      entry := doc || jsonb_build_object('recordedAt', clock_timestamp()::text);
+      update witlap_private.learning_backups
+         set conflict_status = 'unresolved',
+             disputed_slots = merged_slots,
+             conflict_records = row_data.conflict_records || jsonb_build_array(entry),
+             last_request_id = request_id,
+             last_request_hash = req_hash
+       where owner = uid
+         and track_key = track
+         and version = expected
+       returning * into row_data;
+      if not found then raise sqlstate 'PT409' using message = 'learning backup conflict'; end if;
+    end if;
+
+    select coalesce(jsonb_agg(distinct item), '[]'::jsonb) into merged_items
+      from jsonb_array_elements(row_data.conflict_records) r,
+           jsonb_array_elements_text(coalesce(r -> 'itemIds', '[]'::jsonb)) item;
+    return (to_jsonb(row_data) - 'owner' - 'last_request_id' - 'last_request_hash' - 'conflict_status' - 'disputed_slots' - 'conflict_records')
+      || jsonb_build_object(
+        'dispute', jsonb_build_object(
+          'status', row_data.conflict_status,
+          'slots', row_data.disputed_slots,
+          'itemIds', merged_items,
+          'records', row_data.conflict_records
+        )
+      );
+  end if;
+
+  if op = 'resolve_conflict' and expected is not null and doc is not null then
+    if jsonb_typeof(doc) <> 'object'
+      or doc - array['resolution']::text[] <> '{}'::jsonb
+      or (doc ->> 'resolution') not in ('keep_quarantined','acknowledge_assisted','confirm_answer_first')
+    then
+      raise exception 'invalid conflict resolution';
+    end if;
+    resolution := doc ->> 'resolution';
+    req_hash := encode(sha256(convert_to(doc::text, 'UTF8')), 'hex');
+    select * into row_data
+      from witlap_private.learning_backups
+      where owner = uid and track_key = track
+      for update;
+    if not found then
+      raise sqlstate 'PT409' using message = 'learning backup conflict';
+    end if;
+    if request_id is not null and row_data.last_request_id = request_id then
+      if row_data.last_request_hash <> req_hash then
+        raise sqlstate 'PT409' using message = 'request id conflict';
+      end if;
+    elsif row_data.conflict_status <> 'unresolved' or row_data.version <> expected then
+      raise sqlstate 'PT409' using message = 'learning backup conflict';
+    else
+      entry := jsonb_build_object('resolution', resolution, 'resolvedAt', clock_timestamp()::text, 'itemIds', '[]'::jsonb);
+      update witlap_private.learning_backups
+         set conflict_status = case when resolution = 'confirm_answer_first' then 'none' else 'unresolved' end,
+             disputed_slots = case when resolution = 'confirm_answer_first' then '[]'::jsonb else row_data.disputed_slots end,
+             conflict_records = row_data.conflict_records || jsonb_build_array(entry),
+             last_request_id = request_id,
+             last_request_hash = req_hash
+       where owner = uid
+         and track_key = track
+         and version = expected
+       returning * into row_data;
+    end if;
+    out_env := to_jsonb(row_data) - 'owner' - 'last_request_id' - 'last_request_hash' - 'conflict_status' - 'disputed_slots' - 'conflict_records';
+    if row_data.conflict_status = 'unresolved' then
+      select coalesce(jsonb_agg(distinct item), '[]'::jsonb) into merged_items
+        from jsonb_array_elements(row_data.conflict_records) r,
+             jsonb_array_elements_text(coalesce(r -> 'itemIds', '[]'::jsonb)) item;
+      out_env := out_env || jsonb_build_object(
+        'dispute', jsonb_build_object(
+          'status', row_data.conflict_status,
+          'slots', row_data.disputed_slots,
+          'itemIds', merged_items,
+          'records', row_data.conflict_records
+        )
+      );
+    end if;
+    return out_env;
   end if;
 
   raise exception 'unsupported operation';
