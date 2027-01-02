@@ -276,6 +276,9 @@ test("LI-01: all 28 chronology paths reject split reveals symmetrically, preserv
       }
     }
     assert.equal(out.length, 28);
+    assert.equal(out.filter((x) => x.path.startsWith("split •")).length, 8);
+    assert.equal(out.filter((x) => !x.path.startsWith("split •")).length, 20);
+    assert.equal(out.filter((x) => x.verdict === "PASS").length, 28);
     if (process.env.CHRONO_OUT) {
       writeFileSync(process.env.CHRONO_OUT, JSON.stringify(out, null, 2) + "\n");
     }
@@ -655,4 +658,98 @@ test("UI-02/03/04 view contract: 64 masks x 3 states (192 cases), mask 63, unkno
   assert.equal(vUnkDone.evidence.recall.unknownExposureAttempts, 6);
   assert.equal(vUnkDone.evidence.recall.independentAttempts, 0);
   assert.equal(resumeRatesSession(unk).ok, true);
+});
+
+test("RC4.3 selection transitions (384/384): 64 masks x 6 ordered variants + hint/reveal/retry/repeatApp states", () => {
+  const answers = Object.fromEntries(
+    SYNTHETIC_REVIEW_PROBLEMS.map((p) => [p.id, String((p.quantity * 60) / p.minutes)]),
+  );
+  let transitions = 0;
+  for (let mask = 0; mask < 64; mask++) {
+    const prior = SYNTHETIC_REVIEW_PROBLEMS.filter((_, i) => (mask & (1 << i)) !== 0).map((p) => p.id);
+    const seen = new Set(prior);
+    let s = mustOk(createRatesSession({ owner: "guest", atMs: T0, sessionId: `ord-${mask}-0001`, priorExposure: { status: "known", itemIds: prior } }));
+    s = mustOk(advanceRatesSession(s, { type: "declare_guess", value: "unsure", atMs: T0 }));
+    s = mustOk(advanceRatesSession(s, { type: "submit_answer", value: "40", atMs: T0 }));
+    s = mustOk(advanceRatesSession(s, { type: "continue", atMs: T0 }));
+    s = mustOk(advanceRatesSession(s, { type: "submit_answer", value: "27", atMs: T0 }));
+    s = mustOk(advanceRatesSession(s, { type: "continue", atMs: T0 }));
+    let dayMs = T1;
+    for (let step = 0; step < 6; step++) {
+      const expectedUnseen = SYNTHETIC_REVIEW_PROBLEMS.filter((p) => !seen.has(p.id));
+      const vSum = deriveRatesView(s, dayMs);
+      assert.equal(vSum.freshReviewsRemaining, expectedUnseen.length);
+      if (expectedUnseen.length > 0) {
+        assert.equal(vSum.canStartReview, true);
+        assert.equal(vSum.canStartPracticeReview, false);
+        s = mustOk(advanceRatesSession(s, { type: "start_review", atMs: dayMs }));
+        const vr = deriveRatesView(s, dayMs);
+        assert.equal(vr.problem.id, expectedUnseen[0].id);
+        assert.equal(vr.activeReviewKind, "fresh");
+        seen.add(vr.problem.id);
+        s = mustOk(advanceRatesSession(s, { type: "submit_answer", value: answers[vr.problem.id], atMs: dayMs + 100 }));
+        assert.equal(deriveRatesView(s, dayMs + 100).activeReviewKind, "fresh");
+        s = mustOk(advanceRatesSession(s, { type: "continue", atMs: dayMs + 200 }));
+      } else {
+        assert.equal(vSum.canStartReview, false);
+        assert.equal(vSum.reviewAvailability, "exhausted");
+        assert.equal(vSum.freshReviewsRemaining, 0);
+        const usedIds = new Set(s.reviews.map((r) => r.itemId));
+        if (usedIds.size < 6) {
+          assert.equal(vSum.canStartPracticeReview, true);
+          s = mustOk(advanceRatesSession(s, { type: "start_practice_review", atMs: dayMs }));
+          const vr = deriveRatesView(s, dayMs);
+          assert.equal(vr.activeReviewKind, "repeat");
+          assert.equal(vr.activeExposure, "repeat");
+          s = mustOk(advanceRatesSession(s, { type: "submit_answer", value: answers[vr.problem.id], atMs: dayMs + 100 }));
+          const vf = deriveRatesView(s, dayMs + 100);
+          assert.equal(vf.activeReviewKind, "repeat");
+          assert.equal(vf.firstAttempt.independentEligible, false);
+          s = mustOk(advanceRatesSession(s, { type: "continue", atMs: dayMs + 200 }));
+        } else {
+          assert.equal(vSum.canStartPracticeReview, false);
+        }
+      }
+      dayMs += 20 * 86400000;
+      transitions++;
+    }
+  }
+  assert.equal(transitions, 384);
+
+  // Repeated application stays marked repeat across active & summary views
+  let ra = mustOk(createRatesSession({ owner: "guest", atMs: T0, sessionId: "repeat-app-0001", priorExposure: { status: "known", itemIds: ["SYNTH-RATE-APP-1", "SYNTH-RATE-COACH-1"] } }));
+  ra = mustOk(advanceRatesSession(ra, { type: "declare_guess", value: "unsure", atMs: T0 }));
+  ra = mustOk(advanceRatesSession(ra, { type: "submit_answer", value: "40", atMs: T0 }));
+  ra = mustOk(advanceRatesSession(ra, { type: "continue", atMs: T0 }));
+  assert.equal(deriveRatesView(ra, T0).activeExposure, "repeat");
+  assert.doesNotMatch(deriveRatesView(ra, T0).accessibleLabel, /fresh/i);
+  ra = mustOk(advanceRatesSession(ra, { type: "submit_answer", value: "27", atMs: T0 + 100 }));
+  assert.equal(deriveRatesView(ra, T0 + 100).activeExposure, "repeat");
+  assert.equal(deriveRatesView(ra, T0 + 100).firstAttempt.independentEligible, false);
+  ra = mustOk(advanceRatesSession(ra, { type: "continue", atMs: T0 + 200 }));
+  assert.equal(deriveRatesView(ra, T0 + 200).evidence.application.exposureStatus, "repeat");
+  assert.equal(deriveRatesView(ra, T0 + 200).evidence.application.independentEligible, false);
+
+  // mask63 & unknown practice keep activeReviewKind across hint, reveal, miss and retry
+  for (const kind of ["repeat", "unknown"]) {
+    const prior = kind === "repeat"
+      ? { status: "known", itemIds: SYNTHETIC_REVIEW_PROBLEMS.map((p) => p.id) }
+      : { status: "unknown", itemIds: ["SYNTH-RATE-REV-3"] };
+    let b = mustOk(createRatesSession({ owner: "guest", atMs: T0, sessionId: `hr-${kind}-0001`, priorExposure: prior }));
+    b = mustOk(advanceRatesSession(b, { type: "declare_guess", value: "unsure", atMs: T0 }));
+    b = mustOk(advanceRatesSession(b, { type: "submit_answer", value: "40", atMs: T0 }));
+    b = mustOk(advanceRatesSession(b, { type: "continue", atMs: T0 }));
+    b = mustOk(advanceRatesSession(b, { type: "submit_answer", value: "27", atMs: T0 }));
+    b = mustOk(advanceRatesSession(b, { type: "continue", atMs: T0 }));
+    b = mustOk(advanceRatesSession(b, { type: "start_practice_review", atMs: T1 }));
+    const hinted = mustOk(advanceRatesSession(b, { type: "hint", atMs: T1 + 100 }));
+    assert.equal(deriveRatesView(hinted, T1 + 100).activeReviewKind, kind);
+    const revealed = mustOk(advanceRatesSession(b, { type: "reveal", atMs: T1 + 100 }));
+    assert.equal(deriveRatesView(revealed, T1 + 100).activeReviewKind, kind);
+    const missed = mustOk(advanceRatesSession(b, { type: "submit_answer", value: "99", atMs: T1 + 100 }));
+    assert.equal(deriveRatesView(missed, T1 + 100).activeReviewKind, kind);
+    const retried = mustOk(advanceRatesSession(missed, { type: "retry", value: "36", atMs: T1 + 200 }));
+    assert.equal(deriveRatesView(retried, T1 + 200).activeReviewKind, kind);
+    assert.equal(deriveRatesView(retried, T1 + 200).firstAttempt.independentEligible, false);
+  }
 });

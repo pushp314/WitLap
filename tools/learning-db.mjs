@@ -69,21 +69,7 @@ const rc1Sql =
   readFileSync("supabase/staging/rc1_exact.sql", "utf8") +
   readFileSync("supabase/staging/rc2_recovery.sql", "utf8");
 const rc4Sql = readFileSync("supabase/staging/rc4_learning_sync.sql", "utf8");
-const rollbackSql = `
-  drop function if exists public.witlap_learning_sync(text, text, uuid, jsonb, uuid);
-  drop table if exists witlap_private.learning_backups;
-  drop function if exists witlap_private.learning_guard();
-  drop function if exists witlap_private.learning_validate_think_state(jsonb);
-  drop function if exists witlap_private.learning_validate_rates_state(uuid, jsonb);
-  drop function if exists witlap_private.learning_validate_rates_slot(jsonb, text, boolean, text, bigint, bigint);
-  drop function if exists witlap_private.learning_validate_rates_attempt(jsonb, text, boolean, text, jsonb);
-  drop function if exists witlap_private.learning_rates_answer(text);
-  drop function if exists witlap_private.learning_is_id_array(jsonb, int, text);
-  drop function if exists witlap_private.learning_is_valid_date(text);
-  drop function if exists witlap_private.learning_ist_day(bigint);
-  drop function if exists witlap_private.learning_is_safe_ms(jsonb);
-  drop function if exists witlap_private.learning_is_uint6(jsonb);
-`;
+const rollbackSql = readFileSync("supabase/staging/rc4_learning_sync_rollback.sql", "utf8");
 
 try {
   await db.exec(`

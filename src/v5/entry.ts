@@ -356,11 +356,13 @@ function front() {
             ? "Continue your saved lesson"
             : hour.status() === "due"
               ? "A new check is ready"
-              : hour.status() === "unavailable"
-                ? "Reload to check saved work"
-                : hour.status() === "done"
-                  ? "Review your results"
-                  : "Build a timeline with Pip",
+              : hour.status() === "disputed"
+                ? "Conflict paused — check details"
+                : hour.status() === "unavailable"
+                  ? "Reload to check saved work"
+                  : hour.status() === "done"
+                    ? "Review your results"
+                    : "Build a timeline with Pip",
           "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M12 7v5l4 2",
         )) +
     (lesson && focus?.id !== "lab:open:" + lesson.id

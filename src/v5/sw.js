@@ -1,6 +1,6 @@
 // Only the immutable application shell may fall back offline. No RPC, Access, lesson,
 // user, parameterized, redirect, or dynamic response enters this cache.
-const cacheName = "witlap-stage-v5-rc4-__REV__";
+const cacheName = "witlap-stage-v5-rc4-3-__REV__";
 const urls = [
   "/v5/",
   "/v5/style.css",

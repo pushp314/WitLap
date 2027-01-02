@@ -511,9 +511,11 @@ export function hourLesson(h: Host) {
       tools +
       (!a && !isCoach
         ? "<small>" +
-          (v.helpLevel || v.revealed
-            ? "This try counts as guided practice."
-            : "Try mentally or on paper. Hints, reveals and guesses count as practice only.") +
+          (isRepeatApp || isUnknownApp || isRepeatReview || isUnknownReview
+            ? "This check counts as practice only (not an independent first attempt)."
+            : v.helpLevel || v.revealed
+              ? "This try counts as guided practice."
+              : "Try mentally or on paper. Hints, reveals and guesses count as practice only.") +
           "</small>"
         : "") +
       (can("continue")
