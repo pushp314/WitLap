@@ -1258,6 +1258,9 @@ export function createLearningSyncAdapter(options: {
       expectedVersion?: string,
     ) => {
       const meta = await loadMeta(track);
+      if (resolution === "confirm_answer_first") {
+        return { ok: false as const, code: "conflict" as const, message: "Independent credit requires verified chronology." };
+      }
       const targetVersion = expectedVersion ?? meta.lastSyncedVersion;
       if (!transport.resolveConflict || !targetVersion) {
         return { ok: false as const, code: "conflict" as const, message: "No server resolution transport or version available." };

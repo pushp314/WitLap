@@ -950,7 +950,8 @@ begin
   if op = 'resolve_conflict' and expected is not null and doc is not null then
     if jsonb_typeof(doc) <> 'object'
       or doc - array['resolution']::text[] <> '{}'::jsonb
-      or (doc ->> 'resolution') not in ('keep_quarantined','acknowledge_assisted','confirm_answer_first')
+      or (doc ->> 'resolution') is null
+      or (doc ->> 'resolution') not in ('keep_quarantined','acknowledge_assisted')
     then
       raise exception 'invalid conflict resolution';
     end if;
@@ -972,8 +973,7 @@ begin
     else
       entry := jsonb_build_object('resolution', resolution, 'resolvedAt', clock_timestamp()::text, 'itemIds', '[]'::jsonb);
       update witlap_private.learning_backups
-         set conflict_status = case when resolution = 'confirm_answer_first' then 'none' else 'unresolved' end,
-             disputed_slots = case when resolution = 'confirm_answer_first' then '[]'::jsonb else row_data.disputed_slots end,
+         set conflict_status = 'unresolved',
              conflict_records = row_data.conflict_records || jsonb_build_array(entry),
              last_request_id = request_id,
              last_request_hash = req_hash

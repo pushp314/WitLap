@@ -450,6 +450,7 @@ test("Chronology classification, RatesStore quarantine offline reload, restore c
         return tx;
       },
     };
+    const stale = new RatesStore(); await stale.open(fakeDb,"guest");
     const store1 = new RatesStore();
     await store1.open(fakeDb, "guest");
     await store1.save(ansClean);
@@ -465,6 +466,12 @@ test("Chronology classification, RatesStore quarantine offline reload, restore c
     assert.equal(JSON.stringify(store2.session), sessionBefore);
     await assert.rejects(() => store2.save(ansThenRev), /history_conflict|unresolved/);
 
+    await assert.rejects(() => stale.quarantine(dispute), /Stale/);
+    const fresh = new RatesStore();
+    await fresh.open(fakeDb,"guest");
+    assert.deepEqual(fresh.session, ansClean);
+    assert.deepEqual(fresh.dispute, dispute);
+    assert.equal(fresh.revision, store1.revision);
     // 3) Server-side conflict flag + restore with differing local copy + resolve_conflict modes
     const { s: ownerReady } = makeFixture("mask0", OWNER);
     const rev = mustOk(advanceRatesSession(ownerReady, { type: "reveal", atMs: T1 + 1000 }));
@@ -503,13 +510,11 @@ test("Chronology classification, RatesStore quarantine offline reload, restore c
       assert.equal(ackRes.envelope.dispute?.status, "unresolved");
       assert.equal(ackRes.envelope.dispute.records.length, 3);
 
-      // confirm_answer_first clears unresolved state with full append-only audit history preserved
-      const clearRes = await d.resolveConflict(TRACK, "confirm_answer_first");
-      assert.equal(clearRes.ok, true);
-      assert.equal(clearRes.envelope.dispute ?? null, null);
-      const rows = (await db.query("select conflict_status, jsonb_array_length(conflict_records) n from witlap_private.learning_backups")).rows;
-      assert.equal(rows[0].conflict_status, "none");
-      assert.equal(Number(rows[0].n), 4);
+      // Account assertions cannot override disputed chronology.
+      assert.equal((await d.resolveConflict(TRACK, "confirm_answer_first")).ok, false);
+      const reread = await transport.read(TRACK);
+      assert.equal(reread.dispute.status, "unresolved");
+      assert.equal(deriveRatesEvidence(reread.state, reread.state.lastAtMs, {dispute:reread.dispute}).recall.independentSuccesses, 0);
     } finally {
       await db.exec("rollback");
     }
@@ -538,10 +543,11 @@ test("Chronology classification, RatesStore quarantine offline reload, restore c
       );
       await db.exec("rollback to savepoint sp_blocked");
       // Idempotent resolve_conflict retry returns same result without duplicating audit entry
-      const r1 = await transport.resolveConflict(TRACK, readAfterFlag.version, { resolution: "confirm_answer_first" }, reqRes);
-      const r2 = await transport.resolveConflict(TRACK, readAfterFlag.version, { resolution: "confirm_answer_first" }, reqRes);
+      const r1 = await transport.resolveConflict(TRACK, readAfterFlag.version, { resolution: "keep_quarantined" }, reqRes);
+      const r2 = await transport.resolveConflict(TRACK, readAfterFlag.version, { resolution: "keep_quarantined" }, reqRes);
       assert.equal(r1.version, r2.version);
-      assert.equal(r1.dispute ?? null, null);
+      assert.equal(r1.dispute.status, "unresolved");
+      assert.equal(r2.dispute.records.length, r1.dispute.records.length);
     } finally {
       await db.exec("rollback");
     }

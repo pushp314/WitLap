@@ -346,11 +346,12 @@ export class RatesStore {
 
   async quarantine(dispute: RatesDisputeInfo): Promise<void> {
     if (!this.owner || !this.key) throw Error("RatesStore must be opened first");
+    const prior = this.dispute;
     const next: RatesDisputeInfo = {
       status: "unresolved",
-      slots: [...new Set(dispute.slots)],
-      itemIds: [...new Set(dispute.itemIds)],
-      ...(dispute.kinds ? { kinds: [...new Set(dispute.kinds)] } : {}),
+      slots: [...new Set([...(prior?.slots ?? []), ...dispute.slots])],
+      itemIds: [...new Set([...(prior?.itemIds ?? []), ...dispute.itemIds])],
+      kinds: [...new Set([...(prior?.kinds ?? []), ...(dispute.kinds ?? [])])],
     };
     const rec: RatesStoreRecord = {
       schema: RATES_STORE_SCHEMA,
@@ -365,7 +366,19 @@ export class RatesStore {
       const db = this.db, key = this.key;
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction("slots", "readwrite");
-        tx.objectStore("slots").put(rec, key);
+        const slots = tx.objectStore("slots");
+        const read = slots.get(key);
+        read.onsuccess = () => {
+          const current = read.result === undefined
+            ? { ok: true as const, record: emptyRecord(rec.owner) }
+            : validateRecord(read.result, rec.owner);
+          if (!current.ok || current.record.revision !== rec.revision - 1) {
+            reject(new Error("Stale or invalid quarantine record. Reload before retrying."));
+            tx.abort();
+            return;
+          }
+          slots.put(rec, key);
+        };
         tx.oncomplete = () => resolve();
         tx.onabort = () => reject(tx.error ?? new Error("Transaction aborted"));
       });

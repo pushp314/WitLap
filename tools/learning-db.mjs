@@ -436,15 +436,11 @@ try {
     () => sync("save", "rates-hour-v1", thirdRead.version, curRev, reqAfterFlag),
     /unresolved learning conflict/,
   );
-  const cleared = await sync(
-    "resolve_conflict",
-    "rates-hour-v1",
-    thirdRead.version,
-    { resolution: "confirm_answer_first" },
-    reqResolve,
-  );
-  assert.equal(cleared.dispute ?? null, null);
-  assert.equal((await sync("read", "rates-hour-v1")).dispute ?? null, null);
+  await assert.rejects(() => sync(
+    "resolve_conflict", "rates-hour-v1", thirdRead.version,
+    { resolution: "confirm_answer_first" }, reqResolve,
+  ), /invalid conflict resolution/);
+  assert.equal((await sync("read", "rates-hour-v1")).dispute.status, "unresolved");
 
   // 11) think-v1: legacy book without eventIds saved, then upgraded to stable eventIds across two devices
   await asRole(userA);
